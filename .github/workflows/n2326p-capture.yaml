@@ -1,0 +1,70 @@
+# N2326P: one-off capture run for the #2326 capture PR, on sohom-cs/llm-d-router only (a run branch, never upstream).
+# A push of a run/n2326p-* branch starts it; .github/n2326p/run.sh does the work; the out dir is the artifact.
+name: n2326p capture
+on:
+  push:
+    branches:
+      - 'run/n2326p-*'
+permissions:
+  contents: read
+concurrency:
+  group: n2326p-capture
+  cancel-in-progress: false
+jobs:
+  capture:
+    if: github.repository == 'sohom-cs/llm-d-router'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      KIND_VERSION: v0.33.0      # Dockerfile.builder
+      KUBECTL_VERSION: v1.35.10  # Dockerfile.builder
+      HELM_VERSION: v4.3.2       # Dockerfile.builder
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+
+      - name: Free disk space
+        shell: bash
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          df -h /
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Install kind, kubectl and helm (the builder image's versions)
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -sSfL -o kind "https://github.com/kubernetes-sigs/kind/releases/download/${KIND_VERSION}/kind-linux-amd64"
+          curl -sSfL -o kubectl "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
+          curl -sSfLO "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz"
+          curl -sSfLO "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz.sha256sum"
+          sha256sum -c "helm-${HELM_VERSION}-linux-amd64.tar.gz.sha256sum"
+          tar -xzf "helm-${HELM_VERSION}-linux-amd64.tar.gz" --strip-components=1 linux-amd64/helm
+          sudo install -m 0755 kind kubectl helm /usr/local/bin/
+          rm -f kind kubectl helm helm-*.tar.gz*
+          command -v envsubst || { sudo apt-get update -q && sudo apt-get install -y -q gettext-base; }
+          kind version; kubectl version --client; helm version --short
+
+      - name: Capture run
+        shell: bash
+        run: bash .github/n2326p/run.sh "${RUNNER_TEMP}/n2326p"
+
+      - name: Upload the out dir
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: n2326p-capture
+          path: ${{ runner.temp }}/n2326p
+          retention-days: 30
