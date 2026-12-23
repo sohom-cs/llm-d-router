@@ -1,0 +1,38 @@
+# One run of the capture job in a fork, on the runners the job will use. fork_run.zsh pushes it to a throwaway branch.
+name: Capture engine releases (fork run)
+on:
+  push:
+    branches: ['kit/capture-engine-releases']
+permissions:
+  contents: read
+jobs:
+  capture:
+    name: capture ${{ matrix.engine }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {engine: vllm, runner: ubuntu-latest, version: 0.35.0}
+          - {engine: sglang, runner: ubuntu-24.04-arm, version: ''}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Runner
+        run: |
+          uname -m; lscpu | grep -E '^Model name'; lscpu | grep -oE 'avx2|avx512f|amx_tile|sve2?|bf16|i8mm' | sort -u | tr '\n' ' '; echo
+          df -h / | tail -n 1; free -g | sed -n 2p
+      - name: Capture the release
+        env:
+          VERSION: ${{ matrix.version }}
+          PR_BODY_FILE: ${{ runner.temp }}/pr-body.md
+        run: hack/engine-capture/capture-new-release.sh "${{ matrix.engine }}" "${VERSION}"
+      - name: Pack
+        run: |
+          git status --short; df -h / | tail -n 1
+          tar czf capture.tgz $(git status --porcelain -uall -- pkg | awk '{print $2}' | xargs -n 1 dirname | sort -u)
+          tar tzvf capture.tgz
+      - uses: actions/upload-artifact@v7
+        with:
+          name: capture-${{ matrix.engine }}
+          path: capture.tgz

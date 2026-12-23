@@ -17,18 +17,25 @@ changes the event format fails the subtest named for that release.
 Requires Docker, `curl`, and network access to the image registry and
 Hugging Face. The default model is `Qwen/Qwen3-0.6B`.
 
-## vLLM (CPU)
+## New releases
+
+`.github/workflows/capture-engine-releases.yaml` runs every Monday on CPU
+runners. For each engine it takes the newest release that has a CPU image,
+captures it unless it is in testdata or proposed already, and opens a pull
+request. The workflow also takes a version by hand, and so does its script,
+which needs `jq` as well:
 
 ```sh
-ENGINE_ARGS="--dtype float32" EXPECT_VERSION=0.35.0 \
-  hack/engine-capture/capture.sh vllm vllm/vllm-openai-cpu:v0.35.0-arm64
+hack/engine-capture/capture-new-release.sh vllm 0.35.0
+hack/engine-capture/capture-new-release.sh sglang 1.0.1   # on an Arm host
 ```
 
-On an x86 host, use the x86 tag of the same release.
+The x86 CPU image of SGLang needs AVX-512, which not every hosted x86 runner
+has, so the job uses the Arm image.
 
-## SGLang (GPU)
+## Other images
 
-CI has no GPU runner, so SGLang captures are added by hand on a GPU host:
+`capture.sh` takes any image of the engine, for example on a GPU host:
 
 ```sh
 DOCKER_ARGS="--gpus all" EXPECT_VERSION=<version> \
