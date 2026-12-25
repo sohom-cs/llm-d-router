@@ -1,0 +1,10 @@
+{
+  "engine": "vllm",
+  "version": "0.36.0",
+  "frontend": "vllm-rs from the x86_64 wheel",
+  "reference": "transformers 5.27.1",
+  "known_differences": {
+    "chat_tools": "1e-07 in a tool schema is written as 1e-7, fixed on main by vllm-project/vllm#77466",
+    "chat_tool_result": "1e-07 in a tool call is written as 1e-7 or 0.0000001, fixed on main by vllm-project/vllm#77466"
+  }
+}
