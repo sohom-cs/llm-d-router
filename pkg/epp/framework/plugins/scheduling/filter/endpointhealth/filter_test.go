@@ -304,6 +304,57 @@ func TestPrefilledSuccessResetsPrefillRun(t *testing.T) {
 		"the run continues from zero after the reset")
 }
 
+// TestPrefillFailoverChargesEachAttempt covers a sidecar that retried prefill
+// on the next endpoint: the failed attempts are charged to the endpoints that
+// made them, and only the endpoint that served prefill has its run reset.
+func TestPrefillFailoverChargesEachAttempt(t *testing.T) {
+	const first, second = "10.0.0.2:8000", "10.0.0.3:8000"
+	tests := []struct {
+		name, status, stage, failed, served string
+		// secondFailures failures of the second endpoint come before the run.
+		secondFailures int
+		want           []string
+	}{
+		{name: "second endpoint served", status: "200", stage: routing.StageNonePrefilled, failed: first, served: second,
+			secondFailures: 4, want: []string{"decode", "second"}},
+		{name: "every attempt failed", status: "503", stage: routing.StagePrefill, failed: first + "," + second,
+			want: []string{"decode"}},
+		{name: "decode failed after the failover", status: "503", stage: routing.StageNonePrefilled, failed: first, served: second,
+			secondFailures: 4, want: []string{"second"}},
+		{name: "no attempt failed", status: "200", stage: routing.StageNonePrefilled, served: first,
+			want: []string{"decode", "first", "second"}},
+		{name: "unknown address", status: "200", stage: routing.StageNonePrefilled, failed: "10.0.0.9:8000", served: second,
+			want: []string{"decode", "first", "second"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f, _ := newTestFilter(t, parameters{MaxEjectionPercent: uncapped})
+			decode := &fwkdl.EndpointMetadata{ID: id("decode"), Address: "10.0.0.1", Port: "8000"}
+			request := pdRequest(decode, &fwkdl.EndpointMetadata{ID: id("first"), Address: "10.0.0.2", Port: "8000"})
+			fallback := &fwkdl.EndpointMetadata{ID: id("second"), Address: "10.0.0.3", Port: "8000"}
+			prefill := request.SchedulingResult.ProfileResults["prefill"]
+			prefill.TargetEndpoints = append(prefill.TargetEndpoints, fwksched.NewEndpoint(fallback, nil, nil))
+			candidates := []fwksched.Endpoint{endpointAt("decode", "10.0.0.1"), endpointAt("first", "10.0.0.2"), endpointAt("second", "10.0.0.3")}
+
+			respond := func(status, stage, failed, served string) {
+				f.ResponseHeader(t.Context(), request, &fwkrh.Response{Headers: map[string]string{
+					reqcommon.PseudoHeaderStatus:         status,
+					routing.FailedStageHeader:            stage,
+					routing.PrefillFailedEndpointsHeader: failed,
+					routing.PrefillServedEndpointHeader:  served,
+				}}, decode)
+			}
+			for range tt.secondFailures {
+				respond("503", routing.StagePrefill, second, "")
+			}
+			for range 5 {
+				respond(tt.status, tt.stage, tt.failed, tt.served)
+			}
+			assert.Equal(t, tt.want, names(f.Filter(t.Context(), nil, candidates)))
+		})
+	}
+}
+
 // TestPrefilledSuccessResetsPrefillBackoff covers the ejection backoff of a
 // prefill endpoint: each ejection without a completed prefill in between lasts
 // longer, and a completed prefill resets it.
