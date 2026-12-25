@@ -273,6 +273,15 @@ var (
 			"Pods dropped by the index's per-key pod cap",
 			compbasemetrics.ALPHA),
 	})
+	// IndexDroppedEngineMappings counts engine-key mappings dropped at the capacity
+	// bound of the mapping table. The engine's later removal of such a block finds
+	// no request key, so the pod stays credited for the block.
+	IndexDroppedEngineMappings = prometheus.NewCounter(prometheus.CounterOpts{
+		Subsystem: routerSubsystem, Name: "kv_cache_index_dropped_engine_mappings_total",
+		Help: metricsutil.HelpMsgWithStability(
+			"Engine-key mappings dropped at the capacity bound of the index's mapping table",
+			compbasemetrics.ALPHA),
+	})
 	// IndexClearDuration observes the duration of index Clear calls.
 	IndexClearDuration = prometheus.NewHistogram(prometheus.HistogramOpts{
 		Subsystem: routerSubsystem, Name: "kv_cache_index_clear_duration_seconds",
@@ -308,7 +317,7 @@ func Collectors() []prometheus.Collector {
 		LiveOnlySubscribers, SnapshotLoadDuration,
 		PoolQueueDepth, PoolCapacity,
 		EventsSequenceGaps, EventsMissed, EventsDropped, EventsProcessingLag,
-		IndexEvictions, IndexTruncatedEntries, IndexClearDuration,
+		IndexEvictions, IndexTruncatedEntries, IndexDroppedEngineMappings, IndexClearDuration,
 		IndexResidentKeys, IndexResidentBytes,
 	}
 }

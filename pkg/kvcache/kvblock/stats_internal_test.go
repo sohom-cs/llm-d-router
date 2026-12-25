@@ -98,6 +98,18 @@ func TestInMemoryStatsLifecycle(t *testing.T) {
 		require.Equal(t, truncatedBefore+1, testutil.ToFloat64(metrics.IndexTruncatedEntries))
 	})
 
+	t.Run("mapping table capacity counts dropped engine mappings", func(t *testing.T) {
+		idx := newStatsTestIndex(t, 2, 10)
+		droppedBefore := testutil.ToFloat64(metrics.IndexDroppedEngineMappings)
+		require.NoError(t, idx.Add(ctx, []BlockHash{10}, []BlockHash{1}, []PodEntry{podA}))
+		require.NoError(t, idx.Add(ctx, []BlockHash{20}, []BlockHash{2}, []PodEntry{podA}))
+		require.Equal(t, droppedBefore, testutil.ToFloat64(metrics.IndexDroppedEngineMappings))
+		require.NoError(t, idx.Add(ctx, []BlockHash{30}, []BlockHash{3}, []PodEntry{podA}))
+
+		require.Equal(t, 2, idx.Stats().EngineMappings)
+		require.Equal(t, droppedBefore+1, testutil.ToFloat64(metrics.IndexDroppedEngineMappings))
+	})
+
 	t.Run("Clear removes matching entries and observes duration", func(t *testing.T) {
 		idx := newStatsTestIndex(t, 100, 10)
 		require.NoError(t, idx.Add(ctx, []BlockHash{10}, []BlockHash{1}, []PodEntry{podA, podB}))

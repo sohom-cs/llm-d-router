@@ -589,7 +589,9 @@ func (m *InMemoryIndex) setEngineMappings(engineKeys, requestKeys []BlockHash, g
 				rks = requestKeys[ri : ri+1 : ri+1]
 			}
 		}
-		m.engineToRequestKeys.Add(engineKeys[pe], rks)
+		if m.engineToRequestKeys.Add(engineKeys[pe], rks) {
+			metrics.IndexDroppedEngineMappings.Inc()
+		}
 		next = prev
 	}
 }
