@@ -21,9 +21,11 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/go-viper/mapstructure/v2"
 	"github.com/spf13/viper"
 
 	"github.com/llm-d/llm-d-router/pkg/common/request"
@@ -282,7 +284,14 @@ func PrepareSections(v *viper.Viper, sections ...string) error {
 	return nil
 }
 
-func Load(path string) (*Config, error) {
+// writeTimeoutKey is a server key that no longer has an effect.
+const writeTimeoutKey = "server.write_timeout"
+
+// Load reads the configuration file at path. A key that nothing reads is an
+// error, so a misspelled key cannot leave its setting on the default without
+// notice. callerKeys names the sections ("backend") and keys
+// ("server.enable_pprof") of the file that the caller reads itself.
+func Load(path string, callerKeys ...string) (*Config, error) {
 	v := viper.New()
 	v.SetConfigFile(path)
 	v.SetEnvPrefix("COORDINATOR")
@@ -344,11 +353,19 @@ func Load(path string) (*Config, error) {
 	}
 
 	var cfg Config
-	if err := v.Unmarshal(&cfg); err != nil {
+	var decoded mapstructure.Metadata
+	if err := v.Unmarshal(&cfg, func(c *mapstructure.DecoderConfig) { c.Metadata = &decoded }); err != nil {
 		return nil, fmt.Errorf("unmarshalling config: %w", err)
 	}
-	if v.IsSet("server.write_timeout") {
-		cfg.DeprecatedKeys = append(cfg.DeprecatedKeys, "server.write_timeout")
+	unknown := slices.DeleteFunc(decoded.Unused, func(key string) bool {
+		return key == writeTimeoutKey || slices.Contains(callerKeys, key)
+	})
+	if len(unknown) > 0 {
+		slices.Sort(unknown)
+		return nil, fmt.Errorf("unknown config keys: %s", strings.Join(unknown, ", "))
+	}
+	if v.IsSet(writeTimeoutKey) {
+		cfg.DeprecatedKeys = append(cfg.DeprecatedKeys, writeTimeoutKey)
 	}
 
 	if cfg.Server.DrainTimeout < 0 {

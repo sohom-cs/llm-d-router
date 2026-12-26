@@ -313,6 +313,28 @@ func TestLoadDeprecatedWriteTimeout(t *testing.T) {
 	}
 }
 
+func TestLoadUnknownKeys(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		body       string
+		callerKeys []string
+		wantErr    string
+	}{
+		{name: "top_level", body: "pipelines:\n  steps: []\n", wantErr: "unknown config keys: pipelines"},
+		{name: "every_section", body: "server:\n  listen: :8080\n  loopback:\n    frontend: vllm\ngateway:\n  addr: a\npipeline:\n  decode_headers_timeout: 30s\n  steps:\n    - type: decode\n      param: {}\n",
+			wantErr: "unknown config keys: gateway.addr, pipeline.decode_headers_timeout, pipeline.steps[0].param, server.listen, server.loopback.frontend"},
+		{name: "of_the_caller", body: "backend:\n  scheme: https\nserver:\n  enable_pprof: true\n", callerKeys: []string{"backend", "server.enable_pprof"}},
+		{name: "next_to_the_callers", body: "backend:\n  scheme: https\nbackends:\n  scheme: https\n", callerKeys: []string{"backend"}, wantErr: "unknown config keys: backends"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Load(writeConfig(t, tc.body), tc.callerKeys...)
+			if tc.wantErr == "" && err != nil || tc.wantErr != "" && (err == nil || err.Error() != tc.wantErr) {
+				t.Fatalf("Load() error = %v, want %q", err, tc.wantErr)
+			}
+		})
+	}
+}
+
 func TestLoadEnvOverride(t *testing.T) {
 	const body = "log_level: 2\npipeline:\n  worker_format: passthrough\n"
 

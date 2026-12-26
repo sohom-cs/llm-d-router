@@ -19,13 +19,11 @@ package main
 import (
 	"errors"
 	"fmt"
-	"maps"
 	"net"
 	"net/http"
 	"net/netip"
 	"os"
 	"reflect"
-	"slices"
 	"strings"
 	"time"
 
@@ -130,15 +128,11 @@ type routerFile struct {
 // keys load through config.Load, so they keep its defaults and COORDINATOR_*
 // environment overrides.
 func loadConfig(path string) (*routerConfig, error) {
-	coord, err := config.Load(path)
-	if err != nil {
-		return nil, err
-	}
-
 	v := viper.New()
 	v.SetConfigFile(path)
 	v.SetEnvPrefix("COORDINATOR")
 	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
+	routerKeys := []string{"backend", "epp"}
 	// Unmarshal reads only keys viper knows about, and AutomaticEnv registers
 	// none, so a key with no default needs a binding for its env override.
 	for prefix, t := range map[string]reflect.Type{
@@ -149,8 +143,13 @@ func loadConfig(path string) (*routerConfig, error) {
 		for i := range t.NumField() {
 			if key := t.Field(i).Tag.Get("mapstructure"); !strings.HasPrefix(key, ",") {
 				_ = v.BindEnv(prefix + "." + key)
+				routerKeys = append(routerKeys, prefix+"."+key)
 			}
 		}
+	}
+	coord, err := config.Load(path, routerKeys...)
+	if err != nil {
+		return nil, err
 	}
 	if err := v.ReadInConfig(); err != nil {
 		return nil, fmt.Errorf("reading config: %w", err)
@@ -186,19 +185,9 @@ func loadConfig(path string) (*routerConfig, error) {
 		v.SetDefault(key, value)
 	}
 	var file routerFile
-	// A misspelled backend or epp key fails here. Keys under server and
-	// pipeline are only as strict as config.Load.
+	// A misspelled backend or epp key fails here, any other in config.Load.
 	if err := v.UnmarshalExact(&file); err != nil {
 		return nil, fmt.Errorf("unmarshalling config: %w", err)
-	}
-	// config.Load ignores unknown top-level keys, so a misspelled backend
-	// block would leave the pod transport on its defaults.
-	for _, key := range slices.Sorted(maps.Keys(file.Coordinator)) {
-		switch key {
-		case "log_level", "tracing", "pipeline":
-		default:
-			return nil, fmt.Errorf("unknown config key %q", key)
-		}
 	}
 
 	if err := file.Backend.validate(); err != nil {
