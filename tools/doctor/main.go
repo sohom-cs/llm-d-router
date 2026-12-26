@@ -22,7 +22,9 @@ limitations under the License.
 // the prefix-cache hit-rate ladder: the reuse the workload allows, what the
 // fleet's KV capacity keeps of it, what perfect routing over per-endpoint
 // caches keeps, and what the router's own picks keep, followed by the hit
-// rates the router predicted and the engines reported. It replays one
+// rates the router predicted and the engines reported. Below the ladder it
+// prints what the router's picks would hit with larger caches, such as a CPU
+// offload tier, and the size that keeps 90% of the reuse. It replays one
 // scheduling profile, since each profile picks from its own endpoints; a
 // capture with several profiles, such as prefill and decode, needs --profile.
 package main
@@ -77,7 +79,10 @@ func run(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	return l.write(out)
+	if err := l.write(out); err != nil {
+		return err
+	}
+	return computeCurve(records).write(out, *fleetBlocks/l.endpoints)
 }
 
 // readRecords reads NDJSON captures and merges them in time order.

@@ -36,6 +36,8 @@ go run ./tools/doctor analyze --fleet-kv-blocks 20000 capture.ndjson
 
 `records` returns when the capture stops. With several router replicas, capture each and pass all files to `doctor analyze`, which merges them by time. `--fleet-kv-blocks` counts KV-cache blocks of the capture's block size.
 
+Below the ladder, `analyze` prints what the router's picks would hit if each endpoint kept 2 to 16 times as many blocks, as a CPU offload tier does, and the size that keeps 90% of the reuse. A capture does not see reuse from before it began, so a short one understates the larger sizes.
+
 ## What a record holds
 
 A record holds the request ID the router assigned, the scheduling profile, the candidate endpoints the picker chose from, the picked endpoint, the prompt as prefix hashes of its token blocks (seeded with the target model and cache salt), the cached tokens the prefix producer predicted on the picked endpoint, and the `usage.prompt_tokens_details.cached_tokens` of the response. It holds no prompt text and no headers. A request that was not tokenized, or has several prompts, is recorded without hashes. A streamed response carries cached tokens only when its usage is reported, which `requestHandler.requestStreamUsage` can request.
