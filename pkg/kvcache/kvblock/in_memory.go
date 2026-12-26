@@ -54,7 +54,8 @@ const (
 type InMemoryIndexConfig struct {
 	// Size is the maximum number of keys that can be stored in the index. It
 	// bounds entry count, not memory; see defaultInMemoryIndexSize for sizing
-	// it against available memory.
+	// it against available memory. The table that maps engine keys to these
+	// keys grows past Size when engines hash the same block differently.
 	Size int `json:"size"`
 	// PodCacheSize is the maximum number of pod entries per key.
 	// A non-positive value selects defaultPodsPerKey.
@@ -79,13 +80,17 @@ func NewInMemoryIndex(cfg *InMemoryIndexConfig) (*InMemoryIndex, error) {
 		podCacheSize = defaultPodsPerKey
 	}
 
-	engineToRequestKeys, err := lru.New[BlockHash, []BlockHash](cfg.Size)
+	// Every entry of a full index can come with an engine key of its own, and the
+	// sweep leaves as many old mappings at most.
+	engineToRequestKeys, err := lru.New[BlockHash, []BlockHash](2 * cfg.Size * podCacheSize)
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialize in-memory engine key map: %w", err)
 	}
 
 	m := &InMemoryIndex{
 		engineToRequestKeys: engineToRequestKeys,
+		size:                cfg.Size,
+		mappingLimit:        cfg.Size,
 		podCacheSize:        podCacheSize,
 		pods:                newInterner(maxInternedPods),
 		tiers:               newInterner(maxInternedTiers),
@@ -122,7 +127,13 @@ type InMemoryIndex struct {
 	// data holds the mapping of requestKeys to sets of pod identifiers.
 	data *lruStore
 	// engineToRequestKeys holds the mapping of engineKeys to requestKeys.
+	// sweepMappingsLocked keeps it near mappingLimit.
 	engineToRequestKeys *lru.Cache[BlockHash, []BlockHash]
+	// size is the maximum number of request keys.
+	size int
+	// mappingLimit is the number of mappings above which old ones are checked.
+	// It starts at size and follows the mappings in use. Guarded by mu.
+	mappingLimit int
 	// podCacheSize is the maximum number of pod entries per key.
 	podCacheSize int
 	// pods and tiers assign the ordinals EntryRef carries. Neither is
@@ -538,6 +549,7 @@ func (m *InMemoryIndex) Add(ctx context.Context, engineKeys, requestKeys []Block
 		}
 	}
 
+	m.sweepMappingsLocked(len(engineKeys))
 	m.reportResidency()
 	return nil
 }
@@ -592,6 +604,43 @@ func (m *InMemoryIndex) setEngineMappings(engineKeys, requestKeys []BlockHash, g
 		m.engineToRequestKeys.Add(engineKeys[pe], rks)
 		next = prev
 	}
+}
+
+// maxMappingChecks bounds the old mappings an Add checks for each one it adds.
+const maxMappingChecks = 4
+
+// sweepMappingsLocked drops old mappings that are no longer in use, once there
+// are more than mappingLimit. A lookup refreshes a request key but not its
+// mapping, and engines that hash differently map several engine keys to one
+// request key. So the oldest mapping can belong to a resident key, and without it
+// the engine's removal of that block would leave the pod's entry behind. Such a
+// mapping becomes the newest and raises the limit. Each dropped one lowers it
+// again. The caller holds mu.
+func (m *InMemoryIndex) sweepMappingsLocked(added int) {
+	for range added * maxMappingChecks {
+		if m.engineToRequestKeys.Len() <= m.mappingLimit {
+			return
+		}
+		engineKey, requestKeys, _ := m.engineToRequestKeys.GetOldest()
+		if m.mappingInUse(requestKeys) {
+			m.engineToRequestKeys.Get(engineKey)
+			m.mappingLimit++
+			continue
+		}
+		m.engineToRequestKeys.Remove(engineKey)
+		m.mappingLimit = max(m.mappingLimit-1, m.size)
+	}
+}
+
+// mappingInUse reports whether one of requestKeys is in the index. An engine
+// block that ends inside a canonical block does not count: engines free a chain
+// from its end, so the block that ends the canonical block goes first.
+func (m *InMemoryIndex) mappingInUse(requestKeys []BlockHash) bool {
+	return requestKeys[len(requestKeys)-1] != EmptyBlockHash &&
+		slices.ContainsFunc(requestKeys, func(requestKey BlockHash) bool {
+			_, found := m.data.Peek(requestKey)
+			return found
+		})
 }
 
 // Evict removes keys and their associated pod entries from the index backend.
