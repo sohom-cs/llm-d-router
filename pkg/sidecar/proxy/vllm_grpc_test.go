@@ -40,6 +40,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/testing/protocmp"
 	"google.golang.org/protobuf/types/known/structpb"
@@ -1430,6 +1431,41 @@ func TestVLLMGRPCMooncakeBatchDuplicateRawImage(t *testing.T) {
 	requireVLLMPrompt(t, encoded, &decode)
 
 	requireMooncakeTransfers(t, decode.GetKv().GetEcTransferParams(), []string{key, key}, &enc)
+}
+
+// The worker rejects expanded media that has both an mm_hash and a uuid. The
+// generated bindings have no MediaItem.expanded, so the test writes field 8.
+func TestVLLMGRPCMooncakeExpandedMediaGetsNoUUID(t *testing.T) {
+	expanded := protowire.AppendString(protowire.AppendTag(nil, 3, protowire.BytesType), "png")
+	expanded = protowire.AppendString(protowire.AppendTag(expanded, 6, protowire.BytesType), "content:abc")
+	media := &vllmpb.MediaItem{Modality: vllmpb.Modality_MODALITY_IMAGE}
+	media.ProtoReflect().SetUnknown(protowire.AppendBytes(protowire.AppendTag(nil, 8, protowire.BytesType), expanded))
+	client := &vllmpb.GenerateRequest{
+		Prompt: &vllmpb.GenerateRequest_TokenIds{TokenIds: &vllmpb.TokenIds{Ids: []uint32{1, 10, 10}}},
+		Media:  []*vllmpb.MediaItem{media},
+	}
+	s := NewProxy(Config{
+		DecoderURL:      &url.URL{Host: "decode:8000"},
+		KVConnector:     constants.KVConnectorNIXLV2,
+		ECConnector:     constants.ECConnectorMooncake,
+		ECMooncakePodIP: "10.0.0.3",
+		ECMooncakePort:  29777,
+	})
+	var enc vllmpb.GenerateRequest
+	s.encoderProxies.Add("encoder:8000", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		frame, err := grpcframe.ReadMessage(r.Body, grpcframe.MaxPayloadLen)
+		if assert.NoError(t, err) {
+			assert.NoError(t, proto.Unmarshal(frame[grpcframe.HeaderLen:], &enc))
+		}
+		grpcframe.WriteError(w, codes.InvalidArgument, "encode is not under test")
+	}))
+	s.decoderProxy = http.NotFoundHandler()
+
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, vllmpb.Inference_Generate_FullMethodName, bytes.NewReader(grpctest.Frame(t, client)))
+	s.handleECConnector(httptest.NewRecorder(), r, "", []string{"encoder:8000"}, p2pRouting{}, reqcommon.APITypeVLLMGenerate)
+	require.Len(t, enc.GetMedia(), 1)
+	assert.Empty(t, enc.GetMedia()[0].GetUuid())
+	assert.Equal(t, media.ProtoReflect().GetUnknown(), enc.GetMedia()[0].ProtoReflect().GetUnknown())
 }
 
 func requireMooncakeTransfers(t *testing.T, params *structpb.Struct, keys []string, encoders ...*vllmpb.GenerateRequest) {
