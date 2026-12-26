@@ -25,6 +25,12 @@ Reports `ns/op`, `ttft-ms/op`, `cpu-ms/op`, `B/op`, `allocs/op`, and `live-heap-
 
 It reports `ttft-p50-ms`, `ttft-p99-ms`, `cpu-ms/op`, `B/op`, and `allocs/op` per request. `ns/op` is the wall time divided by the number of requests, and the chunk interval dominates it. `cpu-ms/op` includes the client and mock worker in both topologies, and it also includes the fake Go gateway in `ext_proc`. `B/op` and `allocs/op` of `ext_proc` likewise include the fake gateway and overstate the Go memory of a real Envoy deployment.
 
+## gRPC calls with raw media
+
+`BenchmarkGRPCMediaExchange` measures the `ext_proc` exchange alone, for a `vllm.Inference/GenerateStream` call with 1,000 prompt tokens and one image of 1, 16 or 64 MiB in `MediaItem.raw_bytes`. There is no Coordinator and no worker: a client sends the call to the EPP in Envoy-sized chunks and reads it back. The case `image=0MiB` is the same call without the image bytes, which is what a call costs whose body Envoy keeps from the EPP (#3988).
+
+It reports `exchange-ms/op`, the time from the request headers until the EPP has returned the last byte, `cpu-ms/op` for the client and the EPP together, and `held-MiB`, the heap that the EPP still holds while the worker has not answered.
+
 ## Run
 
 Run the full `1 MiB` / `16 MiB` / `64 MiB` benchmark in the builder container:
@@ -45,7 +51,13 @@ Run the streamed chat benchmark on the host:
 go test -run='^$' -bench=BenchmarkStreamedChatRequest -benchmem -benchtime=1000x ./test/profiling/multimodalbench/
 ```
 
-`make bench-smoke` runs the `1 MiB` and streamed chat cases once with `-race -short`, then runs the tests of this package with the same flags.
+Run the gRPC media benchmark on the host:
+
+```sh
+go test -run='^$' -bench=BenchmarkGRPCMediaExchange -benchtime=10x ./test/profiling/multimodalbench/
+```
+
+`make bench-smoke` runs the `1 MiB`, gRPC media and streamed chat cases once with `-race -short`, then runs the tests of this package with the same flags.
 
 Verify request delivery across all modes and topologies with the race detector:
 
