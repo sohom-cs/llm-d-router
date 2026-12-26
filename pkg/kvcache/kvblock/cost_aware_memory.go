@@ -19,6 +19,7 @@ package kvblock
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -108,6 +109,7 @@ func NewCostAwareMemoryIndex(cfg *CostAwareMemoryIndexConfig) (*CostAwareMemoryI
 //
 // Add always writes both maps; Evict removes pods and, when empty, removes
 // both the requestKey entry and its engineKey mapping to avoid dangling keys.
+// A mapping also goes when Ristretto drops the last of its request keys.
 type CostAwareMemoryIndex struct {
 	// data holds the mapping of request keys to sets of pod identifiers.
 	data *ristretto.Cache[string, *CostPodCache]
@@ -119,13 +121,14 @@ type CostAwareMemoryIndex struct {
 	// Guarded by keyIndexMu (not mu) so the ristretto callback can prune without
 	// deadlocking against Add's data.Wait().
 	keyIndex map[string]struct{}
-	// keyIndexMu guards keyIndex independently of mu.
+	// keyIndexMu guards keyIndex and CostPodCache.engineKeys independently of mu.
 	keyIndexMu sync.Mutex
 	// mu protects concurrent access to the index operations
 	mu sync.RWMutex
 }
 
-// onCostCacheRemoval prunes keyIndex when ristretto evicts or rejects an entry.
+// onCostCacheRemoval prunes keyIndex, and the engine key mappings that lose their
+// last request key, when ristretto evicts or rejects an entry.
 // It runs on ristretto's processing goroutine, so it must take keyIndexMu only —
 // never mu. The Item carries only the hashed key, so it recovers the original
 // request-key string from the cached value's key field.
@@ -133,7 +136,45 @@ func (m *CostAwareMemoryIndex) onCostCacheRemoval(item *ristretto.Item[*CostPodC
 	if item == nil || item.Value == nil || item.Value.key == "" {
 		return
 	}
-	m.removeKeyIndex(item.Value.key)
+	m.keyIndexMu.Lock()
+	defer m.keyIndexMu.Unlock()
+	delete(m.keyIndex, item.Value.key)
+	for _, engineKey := range item.Value.engineKeys {
+		requestKeys, _ := m.requestKeys.Peek(engineKey)
+		if !slices.ContainsFunc(requestKeys, func(requestKey BlockHash) bool {
+			_, live := m.keyIndex[requestKey.String()]
+			return live
+		}) {
+			m.requestKeys.Remove(engineKey)
+		}
+	}
+}
+
+// mapEngineKeys stores the mappings and notes each engine key at its request
+// keys, for onCostCacheRemoval to find. Add calls it after data.Wait(), when no
+// removal of this call's keys is pending. A mapping whose request keys were all
+// rejected is not stored. The caller holds mu.
+func (m *CostAwareMemoryIndex) mapEngineKeys(mappings map[BlockHash][]BlockHash) {
+	for engineKey, requestKeys := range mappings {
+		live := false
+		for _, requestKey := range requestKeys {
+			podCache, found := m.data.Get(requestKey.String())
+			if !found || podCache == nil {
+				continue
+			}
+			live = true
+			m.keyIndexMu.Lock()
+			if !slices.Contains(podCache.engineKeys, engineKey) {
+				podCache.engineKeys = append(podCache.engineKeys, engineKey)
+			}
+			m.keyIndexMu.Unlock()
+		}
+		if live {
+			m.requestKeys.Add(engineKey, requestKeys)
+		} else {
+			m.requestKeys.Remove(engineKey)
+		}
+	}
 }
 
 func (m *CostAwareMemoryIndex) addKeyIndex(keyStr string) {
@@ -173,6 +214,8 @@ type CostPodCache struct {
 	// the ristretto OnEvict/OnReject callback can prune keyIndex — the callback's
 	// Item carries only the hashed key, not the original string.
 	key string
+	// engineKeys are the engine keys that map to this request key.
+	engineKeys []BlockHash
 }
 
 // Add adds a PodEntry to the cache.
@@ -251,11 +294,9 @@ func (m *CostAwareMemoryIndex) Add(ctx context.Context, engineKeys, requestKeys 
 	//   equal  (4 eng, 4 req) -> 1:1   E0->R0, E1->R1, ...
 	//   many:1 (4 eng, 1 req) -> E0->R0, E1->R0, E2->R0, E3->R0
 	//   1:many (1 eng, 4 req) -> E0->[R0, R1, R2, R3]
+	var mappings map[BlockHash][]BlockHash
 	if engineKeys != nil {
-		mappings := engineToRequestMapping(engineKeys, requestKeys, geometry...)
-		for ek, rks := range mappings {
-			m.requestKeys.Add(ek, rks)
-		}
+		mappings = engineToRequestMapping(engineKeys, requestKeys, geometry...)
 	}
 
 	// Store requestKey -> PodCache mappings for all request keys.
@@ -279,6 +320,7 @@ func (m *CostAwareMemoryIndex) Add(ctx context.Context, engineKeys, requestKeys 
 		}
 	}
 	m.data.Wait()
+	m.mapEngineKeys(mappings)
 	return nil
 }
 

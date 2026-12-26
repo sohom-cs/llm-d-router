@@ -18,6 +18,7 @@ package kvblock
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -61,4 +62,70 @@ func TestCostAwareKeyIndexBoundedUnderEviction(t *testing.T) {
 	t.Logf("keyIndex size after %d adds into a ~2-key cache: %d", n, got)
 	// Must stay near the live cost-cache set, not grow with every Add.
 	assert.Less(t, got, n/10, "keyIndex should be pruned on eviction/rejection, not retain every key")
+}
+
+// TestCostAwareMappingsFollowTheBudget stores far more blocks than fit. The engine
+// key mappings of the blocks that Ristretto dropped have to go with them, and an
+// engine must still be able to remove every block that is left.
+func TestCostAwareMappingsFollowTheBudget(t *testing.T) {
+	pods := []PodEntry{{PodIdentifier: "pod-a", DeviceTier: "gpu"}, {PodIdentifier: "pod-b", DeviceTier: "gpu"}}
+	for _, tc := range []struct {
+		name string
+		// Engine keys and request keys of one store.
+		engine, request int
+	}{
+		{name: "one_to_one", engine: 1, request: 1},
+		{name: "small_engine_blocks", engine: 4, request: 1},
+		{name: "large_engine_blocks", engine: 1, request: 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := logging.NewTestLoggerIntoContext(t.Context())
+			cfg := DefaultCostAwareMemoryIndexConfig()
+			cfg.Size = "256KiB"
+			cfg.NumCounters = 100_000
+			index, err := NewCostAwareMemoryIndex(cfg)
+			require.NoError(t, err)
+
+			// Each pod reports a block under engine keys of its own.
+			keys := func(pod, block int) (engine, request []BlockHash) {
+				for i := range tc.engine {
+					engine = append(engine, BlockHash((pod+1)*1_000_000+block*tc.engine+i))
+				}
+				for i := range tc.request {
+					request = append(request, BlockHash(1+block*tc.request+i))
+				}
+				return engine, request
+			}
+			const blocks = 10_000
+			for block := range blocks {
+				for pod := range pods {
+					engine, request := keys(pod, block)
+					require.NoError(t, index.Add(ctx, engine, request, pods[pod:pod+1]))
+				}
+			}
+			live := len(index.snapshotKeyIndex())
+			require.Less(t, live, blocks*tc.request/4, "the budget must be too small for the blocks")
+			require.LessOrEqual(t, index.requestKeys.Len(), live*tc.engine*len(pods))
+
+			credited := func(pod int, request BlockHash) bool {
+				hits, err := index.Lookup(ctx, []BlockHash{request}, nil)
+				require.NoError(t, err)
+				return slices.Contains(hits[request], pods[pod])
+			}
+			removed := 0
+			for block := range blocks {
+				for pod := range pods {
+					engine, request := keys(pod, block)
+					last := request[len(request)-1]
+					if !credited(pod, last) {
+						continue
+					}
+					removed++
+					require.NoError(t, index.Evict(ctx, EngineKey, engine, pods[pod:pod+1]))
+					require.False(t, credited(pod, last), "pod %d keeps its credit for block %d", pod, block)
+				}
+			}
+			require.Positive(t, removed)
+		})
+	}
 }
