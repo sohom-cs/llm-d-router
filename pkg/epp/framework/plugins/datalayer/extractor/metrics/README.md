@@ -74,6 +74,19 @@ The built-in `vllm` config also stores the NIXL KV transfer failure counters as 
 
 The EPP exposes the same values per endpoint, see [Inference pool metrics](../../../../../../../docs/metrics.md#inference-pool).
 
+It also stores what vLLM did with the KV hints it received, so that a component that sends hints can see whether they work:
+
+| Attribute | vLLM metric | Meaning |
+|---|---|---|
+| `KVHintActionsApplied` | `vllm:kv_offload_hint_actions_total{outcome="applied"}` | Actions carried out. |
+| `KVHintActionsIgnored` | `vllm:kv_offload_hint_actions_total{outcome="ignored"}` | `cpu.*` actions of a type the engine does not know. |
+| `KVHintActionsRejected` | `vllm:kv_offload_hint_actions_total{outcome="rejected"}` | Actions with an invalid payload. |
+| `KVHintRetainedKeys` | `vllm:kv_offload_hint_keys_total{action_type="cpu.retain",outcome="applied"}` | Keys that a retain protected. |
+| `KVHintRetainNotCachedKeys` | `vllm:kv_offload_hint_keys_total{action_type="cpu.retain",outcome="not_cached"}` | Keys that had left the CPU tier when the retain was granted. |
+| `KVHintRetainOverLimitKeys` | `vllm:kv_offload_hint_keys_total{action_type="cpu.retain",outcome="lease_limit"}` | Keys refused because the engine's lease table was full. |
+
+vLLM v0.36.0 is the first release with these counters. It creates each series on its first event, so an attribute without a series stays unset.
+
 When tiered offloading metrics are detected, the following scalar metric attributes are also produced (stored via `ScalarMetricDataKey`):
 
 -   `tiering_chunk_hits` (float64)

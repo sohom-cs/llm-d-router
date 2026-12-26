@@ -824,6 +824,70 @@ func TestMetricsExtractionNixlFailureCounters(t *testing.T) {
 	}
 }
 
+// vllmKVHintExposition holds the hint counters of two engines of one Pod after
+// retains, a release and actions of a type that vLLM does not know.
+const vllmKVHintExposition = `# TYPE vllm:kv_offload_hint_actions_total counter
+vllm:kv_offload_hint_actions_total{action_type="cpu.retain",engine="0",model_name="m",outcome="applied"} 40.0
+vllm:kv_offload_hint_actions_total{action_type="cpu.retain",engine="1",model_name="m",outcome="applied"} 2.0
+vllm:kv_offload_hint_actions_total{action_type="cpu.release",engine="0",model_name="m",outcome="applied"} 3.0
+vllm:kv_offload_hint_actions_total{action_type="cpu.unknown",engine="0",model_name="m",outcome="ignored"} 7.0
+# TYPE vllm:kv_offload_hint_keys_total counter
+vllm:kv_offload_hint_keys_total{action_type="cpu.retain",engine="0",model_name="m",outcome="applied"} 900.0
+vllm:kv_offload_hint_keys_total{action_type="cpu.retain",engine="1",model_name="m",outcome="applied"} 50.0
+vllm:kv_offload_hint_keys_total{action_type="cpu.release",engine="0",model_name="m",outcome="applied"} 60.0
+vllm:kv_offload_hint_keys_total{action_type="cpu.retain",engine="0",model_name="m",outcome="not_cached"} 11.0
+`
+
+// TestMetricsExtractionKVHintOutcomes verifies that the built-in vllm engine
+// config stores the outcomes of KV hints as endpoint attributes, and leaves the
+// ones without a series unset.
+func TestMetricsExtractionKVHintOutcomes(t *testing.T) {
+	keys := []string{
+		attrmetrics.KVHintActionsAppliedKey,
+		attrmetrics.KVHintActionsIgnoredKey,
+		attrmetrics.KVHintActionsRejectedKey,
+		attrmetrics.KVHintRetainedKeysKey,
+		attrmetrics.KVHintRetainNotCachedKeysKey,
+		attrmetrics.KVHintRetainOverLimitKeysKey,
+	}
+	tests := []struct {
+		name       string
+		exposition string
+		want       map[string]float64
+	}{
+		{
+			name:       "endpoint_with_hints",
+			exposition: vllmSchedulingExposition + vllmKVHintExposition,
+			want: map[string]float64{
+				attrmetrics.KVHintActionsAppliedKey:      45,
+				attrmetrics.KVHintActionsIgnoredKey:      7,
+				attrmetrics.KVHintRetainedKeysKey:        950,
+				attrmetrics.KVHintRetainNotCachedKeysKey: 11,
+			},
+		},
+		{name: "endpoint_without_hints", exposition: vllmSchedulingExposition},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := serveMetricsText(t, tt.exposition)
+			p, err := buildPipeline(t, srv.URL, nil)
+			require.NoError(t, err)
+
+			ep := newEndpointAt(mustHost(t, srv.URL), map[string]string{DefaultEngineTypeLabelKey: "vllm"})
+			data, err := p.source.Poll(t.Context(), ep)
+			require.NoError(t, err)
+			require.NoError(t, p.ext.Extract(t.Context(), fwkdl.PollInput[sourcemetrics.PrometheusMetricMap]{Payload: data, Endpoint: ep}))
+
+			for _, key := range keys {
+				got, ok := attrmetrics.ReadScalarMetricValue(ep.GetAttributes(), attrmetrics.ScalarMetricDataKey(key))
+				want, wantOK := tt.want[key]
+				require.Equal(t, wantOK, ok, "attribute %q presence", key)
+				assert.InDelta(t, want, float64(got), 0.001, "attribute %q", key)
+			}
+		})
+	}
+}
+
 // vllmTieringExposition is the tiering counter part of a vLLM /metrics
 // response with a filesystem secondary tier. The tier="0:primary" series come
 // first in the families that carry them, so a selector that fails to exclude

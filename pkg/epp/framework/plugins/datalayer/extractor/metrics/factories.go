@@ -168,6 +168,14 @@ var defaultEngineConfigs = []engineConfigParams{
 			{AttributeKey: attrmetrics.NixlFailedTransfersKey, MetricSpec: "vllm:nixl_num_failed_transfers_total", Aggregation: metricAggregationSum, Optional: true},
 			{AttributeKey: attrmetrics.NixlFailedNotificationsKey, MetricSpec: "vllm:nixl_num_failed_notifications_total", Aggregation: metricAggregationSum, Optional: true},
 			{AttributeKey: attrmetrics.NixlKVExpiredRequestsKey, MetricSpec: "vllm:nixl_num_kv_expired_reqs_total", Aggregation: metricAggregationSum, Optional: true},
+			// vLLM v0.36.0 and later reports these when the CPU offload tier acts on KV
+			// hints, and creates each series on its first event.
+			{AttributeKey: attrmetrics.KVHintActionsAppliedKey, MetricSpec: `vllm:kv_offload_hint_actions_total{outcome="applied"}`, Aggregation: metricAggregationSum, Optional: true},
+			{AttributeKey: attrmetrics.KVHintActionsIgnoredKey, MetricSpec: `vllm:kv_offload_hint_actions_total{outcome="ignored"}`, Aggregation: metricAggregationSum, Optional: true},
+			{AttributeKey: attrmetrics.KVHintActionsRejectedKey, MetricSpec: `vllm:kv_offload_hint_actions_total{outcome="rejected"}`, Aggregation: metricAggregationSum, Optional: true},
+			{AttributeKey: attrmetrics.KVHintRetainedKeysKey, MetricSpec: `vllm:kv_offload_hint_keys_total{action_type="cpu.retain",outcome="applied"}`, Aggregation: metricAggregationSum, Optional: true},
+			{AttributeKey: attrmetrics.KVHintRetainNotCachedKeysKey, MetricSpec: `vllm:kv_offload_hint_keys_total{action_type="cpu.retain",outcome="not_cached"}`, Aggregation: metricAggregationSum, Optional: true},
+			{AttributeKey: attrmetrics.KVHintRetainOverLimitKeysKey, MetricSpec: `vllm:kv_offload_hint_keys_total{action_type="cpu.retain",outcome="lease_limit"}`, Aggregation: metricAggregationSum, Optional: true},
 			// vLLM reports this only when the served model supports the realtime task, which exposes /v1/realtime.
 			{AttributeKey: attrmetrics.ActiveWebSocketsKey, MetricSpec: "vllm:websocket_connections_active", Optional: true},
 		},
