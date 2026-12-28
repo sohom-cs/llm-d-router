@@ -22,6 +22,7 @@ The endpoints are off by default. Enable them with `--enable-scheduling-capture`
 | `maxBytes` | `52428800` | The capture stops when the next decision's records would take its NDJSON past this size. No record after that is kept, so a capture has no gaps. The default is also the maximum. |
 | `blockSize` | `64` | Tokens per block of the records' prompt hashes, at least 16. The default is the approximate prefix producer's. |
 | `prefixMatchInfoProducerName` | `approx-prefix-cache-producer` | The prefix producer whose match a record holds as the predicted cached tokens. Set it to the name the scheduling plugins use, for example `precise-prefix-cache-producer`. If no producer has this name, the records hold no prediction. |
+| `endpointState` | `false` | Also records what the scheduling plugins read, for [`doctor replay`](#trying-a-config-on-a-capture). |
 
 A capture keeps its records in memory until the next `start`. The status counts the decisions sampled, the records dropped because the write queue was full or the capture had reached `maxBytes` (`dropped`), and those whose response ended after the capture stopped (`unfinished`).
 
@@ -42,7 +43,30 @@ A record holds the request ID the router assigned, the scheduling profile, the c
 
 When a request ran prefill, the response carries the prefill worker's cached tokens, because decode's own count would include the blocks it received. The prefill record holds them, next to the prediction for the same endpoint, and the decode record has none: use `doctor analyze --profile prefill`. The count can still be decode's, which makes the prefill rate read too high, if the prefill worker reports none (vLLM needs `--enable-prompt-tokens-details`), if Mooncake runs over vLLM gRPC, or if a client sends `cache_hit_threshold` with shared storage: decode goes first then, and when it meets the threshold no prefill runs. Behind the coordinator, prefill and decode are separate requests, and the decode record has decode's count.
 
-A scheduling attempt that finds no endpoint has no record and is not in the status's `decisions`, so `doctor analyze` does not count it as failed. `llm_d_epp_scheduler_failures_total` counts these attempts by reason.
+A scheduling attempt that finds no endpoint is in the status's `decisions` but has no record, so `doctor analyze` does not count it as failed. `llm_d_epp_scheduler_failures_total` counts these attempts by reason.
+
+## Trying a config on a capture
+
+`doctor replay` runs the scheduling profiles of an `EndpointPickerConfig` on the captured decisions, new filters and scorers included, and compares their scores with the live picks. The capture needs `endpointState=true`:
+
+```shell
+curl -X POST "$METRICS/debug/capture/start?duration=2m&sampleRate=0.05&endpointState=true"
+curl -N "$METRICS/debug/capture/records" > capture.ndjson
+go run ./tools/doctor replay --config candidate.yaml capture.ndjson
+```
+
+```text
+profile default: 6967 decisions, p50 10, p99 46 µs each
+  live pick has the top score                        5468  78.5%
+  live pick is removed by utilization-filter         1496  21.5%
+  no endpoint is left after utilization-filter          3   0.0%
+```
+
+Replay the live config first. The live pick should have the top score in every decision, unless the profile has a random picker. If it does not, the live plugins read something that the capture does not hold.
+
+`endpointState` adds the endpoints before the first filter to each record, with their labels, metrics and attributes, and the request's model, priority and prompt length. It adds no prompt text and no headers. `doctor replay` leaves out plugins that keep state from request hooks, such as session affinity, and plugins that consume an attribute that the capture does not hold, such as latency predictions, and says so. As the router does, it adds the saturation detector to each profile. A plugin that reads the request's headers or prompt gets none.
+
+Each decision starts from the recorded state, so a replay does not show how a config would change queues, caches and latency over time.
 
 ## Access control
 

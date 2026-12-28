@@ -32,6 +32,7 @@ import (
 	fwkrequest "github.com/llm-d/llm-d-router/pkg/epp/framework/common/request"
 	fwkdl "github.com/llm-d/llm-d-router/pkg/epp/framework/interface/datalayer"
 	fwksched "github.com/llm-d/llm-d-router/pkg/epp/framework/interface/scheduling"
+	attrmetrics "github.com/llm-d/llm-d-router/pkg/epp/framework/plugins/datalayer/attribute/metrics"
 	attrprefix "github.com/llm-d/llm-d-router/pkg/epp/framework/plugins/datalayer/attribute/prefix"
 	"github.com/llm-d/llm-d-router/pkg/epp/framework/plugins/requesthandling/dataproducer/prefixhash"
 	"github.com/llm-d/llm-d-router/pkg/epp/scheduling/capture"
@@ -167,6 +168,41 @@ func TestHandleRequest_CapturesEachProfile(t *testing.T) {
 	require.Equal(t, ptr.To(32), prefillRecord.EngineCachedTokens)
 }
 
+// writingScheduler writes an attribute, as a plugin may do.
+type writingScheduler struct{ *mockScheduler }
+
+func (s writingScheduler) Schedule(ctx context.Context, request *fwksched.InferenceRequest, endpoints []fwksched.Endpoint) (*fwksched.SchedulingResult, error) {
+	endpoints[0].Put(attrmetrics.ScalarMetricDataKey("written"), attrmetrics.ScalarMetricValue(1))
+	return s.mockScheduler.Schedule(ctx, request, endpoints)
+}
+
+func TestHandleRequest_CapturesEndpointState(t *testing.T) {
+	for _, withState := range []bool{false, true} {
+		t.Run(fmt.Sprintf("endpoint_state_%t", withState), func(t *testing.T) {
+			var recorder capture.Recorder
+			session, err := recorder.Start(capture.Config{EndpointState: withState})
+			require.NoError(t, err)
+			require.Equal(t, withState, session.Status().EndpointState)
+			endpoint := captureTestEndpoint("pod-a")
+			scheduler := writingScheduler{&mockScheduler{scheduleResults: singleProfileResult(endpoint, endpoint)}}
+			captureRequest(t, &recorder, scheduler, captureTestRequest(40), fwkrequest.Usage{})
+			recorder.Stop()
+
+			line, records := readCapture(t, session)
+			require.Len(t, records, 1)
+			if !withState {
+				require.NotContains(t, string(line), `"state"`)
+				return
+			}
+			// The state is the one that the scheduler got, without its writes.
+			require.Equal(t, &capture.State{
+				Model: "model", PromptTokens: 40, Endpoints: []string{"default/pod1-rank-0"},
+				Labels: []map[string]string{{"app": "inference"}}, Metrics: []capture.Metrics{{Ages: [4]int64{-1, -1, -1, -1}}},
+			}, records[0].State)
+		})
+	}
+}
+
 func TestHandleRequest_CapturesPredictionBoundedByPrompt(t *testing.T) {
 	var recorder capture.Recorder
 	session, err := recorder.Start(capture.Config{BlockSize: 16})
@@ -226,7 +262,7 @@ func TestHandleRequest_CapturesNoPromptHeadersOrSessionID(t *testing.T) {
 		authHeader = "Bearer sk-test-4c2d"
 	)
 	var recorder capture.Recorder
-	session, err := recorder.Start(capture.Config{BlockSize: 16})
+	session, err := recorder.Start(capture.Config{BlockSize: 16, EndpointState: true})
 	require.NoError(t, err)
 
 	request := captureTestRequest(32)
@@ -251,11 +287,17 @@ func TestHandleRequest_CapturesNoPromptHeadersOrSessionID(t *testing.T) {
 	require.NoError(t, json.Unmarshal(bytes.TrimSpace(raw), &fields))
 	allowed := []string{
 		"schemaVersion", "time", "requestID", "profile", "candidates", "endpoint",
-		"hashScheme", "blockSize", "blockHashes", "predictedCachedTokens", "engineCachedTokens",
+		"hashScheme", "blockSize", "blockHashes", "predictedCachedTokens", "engineCachedTokens", "state",
 	}
 	for name := range fields {
 		require.Contains(t, allowed, name)
 	}
+}
+
+// sampleAndCapture is what HandleRequest does around a scheduling decision.
+func sampleAndCapture(ctx context.Context, d *Director, request *fwksched.InferenceRequest, result *fwksched.SchedulingResult, candidates []fwksched.Endpoint) *capture.Pending {
+	session, state := d.sampleDecision(request, candidates)
+	return captureDecision(ctx, session, state, request, result)
 }
 
 func TestCaptureDecision_WithoutCaptureAllocatesNothing(t *testing.T) {
@@ -266,7 +308,7 @@ func TestCaptureDecision_WithoutCaptureAllocatesNothing(t *testing.T) {
 	for name, recorder := range map[string]*capture.Recorder{"disabled": nil, "idle": {}} {
 		director := &Director{captureRecorder: recorder}
 		allocs := testing.AllocsPerRun(100, func() {
-			_ = director.captureDecision(ctx, request, result)
+			_ = sampleAndCapture(ctx, director, request, result, nil)
 		})
 		require.Zero(t, allocs, name)
 	}
@@ -303,7 +345,7 @@ func BenchmarkCaptureDecision(b *testing.B) {
 		b.Run(bc.name, func(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
-				_ = director.captureDecision(ctx, request, result)
+				_ = sampleAndCapture(ctx, director, request, result, candidates)
 			}
 		})
 	}
@@ -313,7 +355,7 @@ func BenchmarkCaptureDecision(b *testing.B) {
 		director := &Director{captureRecorder: &recorder}
 		b.ReportAllocs()
 		for b.Loop() {
-			pending := director.captureDecision(ctx, request, result)
+			pending := sampleAndCapture(ctx, director, request, result, candidates)
 			if pending == nil { // no capture yet, or the last one is full
 				_, err := recorder.Start(capture.Config{})
 				require.NoError(b, err)

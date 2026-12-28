@@ -48,8 +48,8 @@ func schedulingCaptureHandlers(recorder *capture.Recorder) map[string]http.Handl
 }
 
 // newCaptureStartHandler starts a capture. The query parameters sampleRate,
-// duration, maxBytes, blockSize and prefixMatchInfoProducerName replace the
-// capture package's defaults, within its limits.
+// duration, maxBytes, blockSize, prefixMatchInfoProducerName and endpointState
+// replace the capture package's defaults, within its limits.
 func newCaptureStartHandler(recorder *capture.Recorder) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !captureMethodAllowed(w, r, http.MethodPost) {
@@ -161,6 +161,8 @@ func parseCaptureConfig(query url.Values) (capture.Config, error) {
 			if value == "" {
 				err = errors.New("must not be empty")
 			}
+		case "endpointState":
+			cfg.EndpointState, err = strconv.ParseBool(value)
 		default:
 			err = errors.New("unknown parameter")
 		}

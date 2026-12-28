@@ -16,7 +16,10 @@ limitations under the License.
 
 package plugin
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // DataKey uniquely identifies the data for data producer/consumer.
 type DataKey struct {
@@ -40,6 +43,23 @@ func (dk DataKey) WithNonEmptyProducerName(name string) DataKey {
 		dk.producerName = name
 	}
 	return dk
+}
+
+// DataType returns the data type of the key.
+func (dk DataKey) DataType() string { return dk.dataType }
+
+// MarshalText returns String, so that a DataKey can be the key of a JSON object.
+func (dk DataKey) MarshalText() ([]byte, error) { return []byte(dk.String()), nil }
+
+// UnmarshalText reads String. The data type may contain a "/", the producer name
+// may not.
+func (dk *DataKey) UnmarshalText(text []byte) error {
+	i := strings.LastIndexByte(string(text), '/')
+	if i < 0 {
+		return fmt.Errorf("data key %q is not DataType/ProducerName", text)
+	}
+	dk.dataType, dk.producerName = string(text[:i]), string(text[i+1:])
+	return nil
 }
 
 // String serializes the key to "DataType/ProducerName".

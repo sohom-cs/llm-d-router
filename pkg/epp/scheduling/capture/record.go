@@ -54,4 +54,7 @@ type Record struct {
 	// engine returned. Nil when the response did not carry it. When the
 	// request ran prefill, only the prefill profile's record holds it.
 	EngineCachedTokens *int `json:"engineCachedTokens,omitempty"`
+	// State is what the profile's plugins read. Nil unless the capture was
+	// started with it.
+	State *State `json:"state,omitempty"`
 }

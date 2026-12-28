@@ -38,16 +38,30 @@ func (d *Director) SetCaptureRecorder(recorder *capture.Recorder) {
 	d.captureRecorder = recorder
 }
 
-// captureDecision returns the records of a scheduling decision that the
-// running capture samples, to be written when the response ends, or nil when
-// no capture runs or the capture skips the decision.
-func (d *Director) captureDecision(ctx context.Context, request *fwksched.InferenceRequest, result *fwksched.SchedulingResult) *capture.Pending {
+// sampleDecision returns the running capture when it samples the scheduling
+// decision that follows, and nil when no capture runs or the capture skips the
+// decision. If the capture records it, the state that the scheduler reads from
+// candidates comes with it.
+func (d *Director) sampleDecision(request *fwksched.InferenceRequest, candidates []fwksched.Endpoint) (*capture.Session, *capture.State) {
 	session := d.captureRecorder.Sample()
+	if session == nil || !session.EndpointState() {
+		return session, nil
+	}
+	return session, capture.NewState(request, candidates, time.Now())
+}
+
+// captureDecision returns the records of a decision that sampleDecision sampled,
+// to be written when the response ends, or nil when session is nil.
+func captureDecision(ctx context.Context, session *capture.Session, state *capture.State,
+	request *fwksched.InferenceRequest, result *fwksched.SchedulingResult) *capture.Pending {
 	if session == nil {
 		return nil
 	}
 	matchKey := attrprefix.PrefixCacheMatchInfoDataKey.WithNonEmptyProducerName(session.PrefixProducer())
 	records := decisionRecords(ctx, request, result, session.BlockSize(), matchKey, time.Now())
+	for i := range records {
+		records[i].State = state
+	}
 	return session.Hold(records, cachedTokensProfile(result))
 }
 

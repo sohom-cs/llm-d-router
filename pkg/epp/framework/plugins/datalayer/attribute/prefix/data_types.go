@@ -19,6 +19,7 @@ package prefix
 
 import (
 	"encoding/binary"
+	"encoding/json"
 	"maps"
 	"math"
 	"sync/atomic"
@@ -190,6 +191,30 @@ type PrefixCacheMatchInfo struct {
 	cachedBlocksByTier map[string]int
 	// optional multimodal block-match attribution
 	mmVal MMMatchInfo
+}
+
+// matchInfoJSON is the JSON form of a PrefixCacheMatchInfo, with the counts that
+// filters and scorers read.
+type matchInfoJSON struct {
+	Match     int `json:"match"`
+	Total     int `json:"total"`
+	BlockSize int `json:"blockSize"`
+	Cached    int `json:"cached"`
+}
+
+// MarshalJSON implements json.Marshaler.
+func (p *PrefixCacheMatchInfo) MarshalJSON() ([]byte, error) {
+	return json.Marshal(matchInfoJSON{p.matchBlocks, p.totalBlocks, p.blockSizeTokens, p.cachedBlockCount})
+}
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (p *PrefixCacheMatchInfo) UnmarshalJSON(data []byte) error {
+	var info matchInfoJSON
+	if err := json.Unmarshal(data, &info); err != nil {
+		return err
+	}
+	p.Reset(info.Match, info.Total, info.BlockSize).WithCachedBlockCount(info.Cached)
+	return nil
 }
 
 type MMMatchInfo struct {

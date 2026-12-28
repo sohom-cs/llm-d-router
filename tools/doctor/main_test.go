@@ -118,7 +118,8 @@ func TestRunUsageErrors(t *testing.T) {
 	path := writeCapture(t, record(0, "e1", both, 1))
 	for name, args := range map[string][]string{
 		"no command":      {},
-		"unknown command": {"replay", path},
+		"unknown command": {"compare", path},
+		"no config":       {"replay", path},
 		"no files":        {"analyze", "--fleet-kv-blocks", "8"},
 		"no capacity":     {"analyze", path},
 	} {

@@ -97,6 +97,8 @@ type Config struct {
 	// PrefixProducer names the prefix producer whose match on the picked
 	// endpoint a record holds as its predicted cached tokens.
 	PrefixProducer string
+	// EndpointState records the State of each decision.
+	EndpointState bool
 }
 
 func (c Config) withDefaults() (Config, error) {
@@ -261,6 +263,11 @@ func (s *Session) PrefixProducer() string {
 	return s.cfg.PrefixProducer
 }
 
+// EndpointState reports whether the capture records the State of each decision.
+func (s *Session) EndpointState() bool {
+	return s.cfg.EndpointState
+}
+
 // Done is closed when the capture stops.
 func (s *Session) Done() <-chan struct{} {
 	return s.done
@@ -284,6 +291,7 @@ func (s *Session) Status() Status {
 		MaxBytes:       s.cfg.MaxBytes,
 		BlockSize:      s.cfg.BlockSize,
 		PrefixProducer: s.cfg.PrefixProducer,
+		EndpointState:  s.cfg.EndpointState,
 		Decisions:      s.decisions.Load(),
 		Sampled:        s.sampled.Load(),
 		Dropped:        s.dropped.Load(),
@@ -467,6 +475,7 @@ type Status struct {
 	// PrefixProducer names the prefix producer whose match the records hold as
 	// predicted cached tokens.
 	PrefixProducer string `json:"prefixMatchInfoProducerName,omitempty"`
+	EndpointState  bool   `json:"endpointState,omitempty"`
 	// Decisions counts the scheduling decisions made while the capture ran,
 	// and Sampled the ones it recorded.
 	Decisions int64 `json:"decisions"`

@@ -530,6 +530,7 @@ func (d *Director) HandleRequest(ctx context.Context, reqCtx *RequestContext, in
 		span.SetAttributes(semconv.LLMDEPPAdmissionDecision("admitted"))
 	}
 
+	captureSession, captureState := d.sampleDecision(reqCtx.SchedulingRequest, snapshotOfCandidatePods)
 	result, err := d.scheduler.Schedule(ctx, reqCtx.SchedulingRequest, snapshotOfCandidatePods)
 	if err != nil {
 		// Preserve typed errcommon.Error from the scheduler so its status code
@@ -545,7 +546,7 @@ func (d *Director) HandleRequest(ctx context.Context, reqCtx *RequestContext, in
 	}
 
 	reqCtx.SchedulingRequest.SchedulingResult = result
-	reqCtx.Capture = d.captureDecision(ctx, reqCtx.SchedulingRequest, result)
+	reqCtx.Capture = captureDecision(ctx, captureSession, captureState, reqCtx.SchedulingRequest, result)
 
 	// Prepare Request (Populates RequestContext and call PreRequest plugins)
 	// Insert target endpoint to instruct Envoy to route requests to the specified target pod and attach the port number.

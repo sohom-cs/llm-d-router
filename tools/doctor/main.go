@@ -17,6 +17,7 @@ limitations under the License.
 // Command doctor analyzes router profiler captures offline.
 //
 //	doctor analyze --fleet-kv-blocks N [--profile NAME] CAPTURE.ndjson [CAPTURE.ndjson ...]
+//	doctor replay --config CONFIG.yaml CAPTURE.ndjson [CAPTURE.ndjson ...]
 //
 // analyze merges the captures of all router replicas in time order and prints
 // the prefix-cache hit-rate ladder: the reuse the workload allows, what the
@@ -25,6 +26,9 @@ limitations under the License.
 // rates the router predicted and the engines reported. It replays one
 // scheduling profile, since each profile picks from its own endpoints; a
 // capture with several profiles, such as prefill and decode, needs --profile.
+//
+// replay runs the scheduling profiles of a config on the endpoint state of the
+// captured decisions, and compares their scores with the live picks.
 package main
 
 import (
@@ -42,7 +46,8 @@ import (
 	"github.com/llm-d/llm-d-router/pkg/epp/scheduling/capture"
 )
 
-const usage = "usage: doctor analyze --fleet-kv-blocks N [--profile NAME] CAPTURE.ndjson [CAPTURE.ndjson ...]"
+const usage = `usage: doctor analyze --fleet-kv-blocks N [--profile NAME] CAPTURE.ndjson [CAPTURE.ndjson ...]
+       doctor replay --config CONFIG.yaml CAPTURE.ndjson [CAPTURE.ndjson ...]`
 
 func main() {
 	if err := run(os.Args[1:], os.Stdout); err != nil {
@@ -52,6 +57,9 @@ func main() {
 }
 
 func run(args []string, out io.Writer) error {
+	if len(args) > 0 && args[0] == "replay" {
+		return replay(args[1:], out)
+	}
 	if len(args) == 0 || args[0] != "analyze" {
 		return errors.New(usage)
 	}
