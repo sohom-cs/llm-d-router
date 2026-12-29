@@ -50,6 +50,10 @@ const (
 	fieldMaxLoadTokens    = "max_load_tokens"    //#nosec G101 -- config field name, not a credential
 	fieldMaxOffloadTokens = "max_offload_tokens" //#nosec G101 -- config field name, not a credential
 
+	// LMCache reads only lmcache.* keys and ignores the two above.
+	fieldLMCacheSkipLoad         = "lmcache.skip_load"
+	fieldLMCacheMaxOffloadTokens = "lmcache.max_offload_tokens" //#nosec G101 -- config field name, not a credential
+
 	waitingQueueEWMAHalfLife = 2 * time.Second
 	waitingQueueReopenRatio  = 0.5
 
@@ -289,14 +293,21 @@ func mutateKVTransferParams(payload fwkrequest.PayloadMap, load loadAction,
 	switch load {
 	case loadDisable:
 		changed = setZero(params, fieldMaxLoadTokens)
-	case loadEnable:
-		if _, exists := params[fieldMaxLoadTokens]; exists {
-			delete(params, fieldMaxLoadTokens)
+		if skip, ok := params[fieldLMCacheSkipLoad].(bool); !ok || !skip {
+			params[fieldLMCacheSkipLoad] = true
 			changed = true
+		}
+	case loadEnable:
+		for _, field := range []string{fieldMaxLoadTokens, fieldLMCacheSkipLoad} {
+			if _, exists := params[field]; exists {
+				delete(params, field)
+				changed = true
+			}
 		}
 	}
 	if offload == PolicyDisable {
 		changed = setZero(params, fieldMaxOffloadTokens) || changed
+		changed = setZero(params, fieldLMCacheMaxOffloadTokens) || changed
 	}
 	if changed {
 		payload[commonrequest.FieldKVTransferParams] = params

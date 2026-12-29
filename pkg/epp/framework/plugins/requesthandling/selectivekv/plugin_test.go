@@ -433,8 +433,9 @@ func TestSelectiveKVThresholdPolicyRemovesClientOptOutWhenLoadingWins(t *testing
 	p := newThresholdPlugin(t)
 	payload := fwkrequest.PayloadMap{
 		"kv_transfer_params": map[string]any{
-			"max_load_tokens":  json.Number("0"),
-			"remote_engine_id": "engine-a",
+			"max_load_tokens":   json.Number("0"),
+			"lmcache.skip_load": true,
+			"remote_engine_id":  "engine-a",
 		},
 	}
 	body := &fwkrequest.InferenceRequestBody{Payload: payload}
@@ -455,6 +456,7 @@ func TestSelectiveKVPreRequestMutatesOpenAIParserOutput(t *testing.T) {
 			"messages":[{"role":"user","content":"hello"}],
 			"kv_transfer_params":{
 				"max_load_tokens":0,
+				"lmcache.skip_load":true,
 				"remote_engine_id":"engine-a",
 				"kv_load_tiers":["CPU"]
 			}
@@ -495,6 +497,7 @@ func TestSelectiveKVPreRequestMutatesOpenAIParserOutput(t *testing.T) {
 			"messages":[{"role":"user","content":"hello"}],
 			"kv_transfer_params":{
 				"max_load_tokens":0,
+				"lmcache.skip_load":true,
 				"remote_engine_id":"engine-a",
 				"kv_load_tiers":["CPU"]
 			}
@@ -631,6 +634,7 @@ func TestSelectiveKVPreRequestAppliesIndependentPolicies(t *testing.T) {
 			want: fwkrequest.PayloadMap{
 				"kv_transfer_params": map[string]any{
 					"max_load_tokens":    json.Number("0"),
+					"lmcache.skip_load":  true,
 					"max_offload_tokens": 64,
 					"remote_engine_id":   "engine-a",
 				},
@@ -647,8 +651,9 @@ func TestSelectiveKVPreRequestAppliesIndependentPolicies(t *testing.T) {
 			},
 			want: fwkrequest.PayloadMap{
 				"kv_transfer_params": map[string]any{
-					"kv_load_tiers":      []any{map[string]any{"medium": "CPU"}},
-					"max_offload_tokens": json.Number("0"),
+					"kv_load_tiers":              []any{map[string]any{"medium": "CPU"}},
+					"max_offload_tokens":         json.Number("0"),
+					"lmcache.max_offload_tokens": json.Number("0"),
 				},
 			},
 		},
@@ -662,8 +667,10 @@ func TestSelectiveKVPreRequestAppliesIndependentPolicies(t *testing.T) {
 			want: fwkrequest.PayloadMap{
 				"model": "test",
 				"kv_transfer_params": map[string]any{
-					"max_load_tokens":    json.Number("0"),
-					"max_offload_tokens": json.Number("0"),
+					"max_load_tokens":            json.Number("0"),
+					"lmcache.skip_load":          true,
+					"max_offload_tokens":         json.Number("0"),
+					"lmcache.max_offload_tokens": json.Number("0"),
 				},
 			},
 		},
@@ -697,10 +704,12 @@ func TestSelectiveKVPreRequestOverwritesClientPolicyAndIsIdempotent(t *testing.T
 	payload := fwkrequest.PayloadMap{
 		"model": "test",
 		"kv_transfer_params": map[string]any{
-			"kv_load_tiers":      []any{map[string]any{"medium": "STORAGE"}},
-			"max_load_tokens":    1024,
-			"max_offload_tokens": 1024,
-			"remote_engine_id":   "engine-a",
+			"kv_load_tiers":              []any{map[string]any{"medium": "STORAGE"}},
+			"max_load_tokens":            1024,
+			"lmcache.skip_load":          false,
+			"max_offload_tokens":         1024,
+			"lmcache.max_offload_tokens": 1024,
+			"remote_engine_id":           "engine-a",
 		},
 	}
 	body := &fwkrequest.InferenceRequestBody{Payload: payload}
@@ -722,7 +731,9 @@ func TestSelectiveKVPreRequestOverwritesClientPolicyAndIsIdempotent(t *testing.T
 		"kv_transfer_params":{
 			"kv_load_tiers":[{"medium":"STORAGE"}],
 			"max_load_tokens":0,
+			"lmcache.skip_load":true,
 			"max_offload_tokens":0,
+			"lmcache.max_offload_tokens":0,
 			"remote_engine_id":"engine-a"
 		}
 	}`, string(encoded))
@@ -740,7 +751,7 @@ func TestSelectiveKVPreRequestReplacesMalformedTransferParams(t *testing.T) {
 	request := &scheduling.InferenceRequest{Body: body}
 
 	require.NoError(t, p.PreRequest(context.Background(), request, nil))
-	assert.Equal(t, map[string]any{"max_load_tokens": json.Number("0")},
+	assert.Equal(t, map[string]any{"max_load_tokens": json.Number("0"), "lmcache.skip_load": true},
 		payload["kv_transfer_params"])
 }
 

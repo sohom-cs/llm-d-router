@@ -52,13 +52,15 @@ At DEBUG log verbosity, threshold mode records the external reusable tokens, con
 The load policy accepts:
 
 - `preserve` or omitted: leave `max_load_tokens` unchanged.
-- `disable`: always set `max_load_tokens: 0`.
-- `threshold`: load when the selected endpoint's external reusable tokens meet `minExternalReusableTokens` and its optional waiting-queue gate is open; otherwise set `max_load_tokens: 0`.
+- `disable`: always set `max_load_tokens: 0` and `lmcache.skip_load: true`.
+- `threshold`: load when the selected endpoint's external reusable tokens meet `minExternalReusableTokens` and its optional waiting-queue gate is open; otherwise do the same as `disable`.
 
 The offload policy accepts:
 
 - `preserve` or omitted: leave `max_offload_tokens` unchanged.
-- `disable`: set `max_offload_tokens: 0`.
+- `disable`: set `max_offload_tokens: 0` and `lmcache.max_offload_tokens: 0`.
+
+The `lmcache.*` keys are for engines with LMCache's `LMCacheMPConnector` (0.5.9 or later), which ignores the others. vLLM's own offloading connectors ignore the `lmcache.*` keys.
 
 At least one direction must use an active policy. The plugin rejects configurations where both policies are `preserve`, including an empty `parameters` object.
 
@@ -68,7 +70,9 @@ Loading and offloading decisions are independent. For example, explicitly disabl
 {
   "kv_transfer_params": {
     "max_load_tokens": 0,
-    "max_offload_tokens": 0
+    "lmcache.skip_load": true,
+    "max_offload_tokens": 0,
+    "lmcache.max_offload_tokens": 0
   }
 }
 ```
