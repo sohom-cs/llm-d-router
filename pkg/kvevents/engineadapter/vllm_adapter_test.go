@@ -99,6 +99,23 @@ func TestVLLMSessionEventFields(t *testing.T) {
 	}
 }
 
+func TestVLLMOrigin(t *testing.T) {
+	payload, err := msgpack.Marshal([]any{0.0, []any{
+		map[string]any{"type": "BlockStored", "block_hashes": []uint64{1}, "token_ids": []uint32{1, 2}, "block_size": 2,
+			"origin": map[string]any{"location": "node-a", "incarnation": 7, "seq": 12, "later_field": []int{1}}},
+		map[string]any{"type": "BlockRemoved", "block_hashes": []uint64{1},
+			"origin": map[string]any{"location": "node-a", "incarnation": 7, "withdrawn": true}},
+		map[string]any{"type": "BlockRemoved", "block_hashes": []uint64{1}, "origin": nil},
+	}})
+	require.NoError(t, err)
+	_, _, batch, err := NewVLLMAdapter().ParseMessage(&kvevents.RawMessage{Payload: payload})
+	require.NoError(t, err)
+	seq := 12
+	require.Equal(t, &kvevents.EventOrigin{Location: "node-a", Incarnation: 7, Seq: &seq}, batch.Events[0].(*kvevents.BlockStoredEvent).Origin)
+	require.Equal(t, &kvevents.EventOrigin{Location: "node-a", Incarnation: 7, Withdrawn: true}, batch.Events[1].(*kvevents.BlockRemovedEvent).Origin)
+	require.Nil(t, batch.Events[2].(*kvevents.BlockRemovedEvent).Origin)
+}
+
 func TestVLLMLookaheadTokenIDs(t *testing.T) {
 	u32 := func(v uint32) *uint32 { return &v }
 	for name, tc := range map[string]struct {

@@ -317,6 +317,7 @@ func decodeBlockSizeField(dec *msgpack.Decoder, fields *typedEventFields) error 
 }
 
 type typedEventFields struct {
+	origin              *kvevents.EventOrigin
 	sessionID           *string
 	locality            string
 	ownership           string
@@ -486,6 +487,10 @@ func findTypedMapFieldDecoder(tag, name string, schema *eventWireSchema) (eventF
 			}
 		}
 	}
+	// Array-encoded events are older than the origin.
+	if name == "origin" && tag != eventTagAllBlocksCleared {
+		return eventFieldDecoder{name, decodeOrigin}, true
+	}
 	return eventFieldDecoder{}, false
 }
 
@@ -529,6 +534,7 @@ func (f *typedEventFields) requireBlockStoredFields() error {
 
 func (f *typedEventFields) blockStoredEvent() *kvevents.BlockStoredEvent {
 	return &kvevents.BlockStoredEvent{
+		Origin:                       f.origin,
 		SessionID:                    f.sessionID,
 		Locality:                     f.locality,
 		Ownership:                    f.ownership,
@@ -548,6 +554,7 @@ func (f *typedEventFields) blockStoredEvent() *kvevents.BlockStoredEvent {
 
 func (f *typedEventFields) blockRemovedEvent() *kvevents.BlockRemovedEvent {
 	return &kvevents.BlockRemovedEvent{
+		Origin:      f.origin,
 		Locality:    f.locality,
 		Ownership:   f.ownership,
 		BlockHashes: f.blockHashes,
@@ -746,6 +753,39 @@ func decodeOwnership(dec *msgpack.Decoder, fields *typedEventFields) error {
 	}
 	if value != nil {
 		fields.ownership = *value
+	}
+	return nil
+}
+
+func decodeOrigin(dec *msgpack.Decoder, fields *typedEventFields) error {
+	count, err := dec.DecodeMapLen()
+	if err != nil {
+		return fmt.Errorf("origin is not a map: %w", err)
+	}
+	var origin kvevents.EventOrigin
+	for range count {
+		name, err := decodeString(dec)
+		if err != nil {
+			return fmt.Errorf("origin: %w", err)
+		}
+		switch name {
+		case "location":
+			origin.Location, err = decodeString(dec)
+		case "incarnation":
+			origin.Incarnation, err = decodeInt(dec)
+		case "seq":
+			origin.Seq, err = decodeOptionalInt(dec)
+		case "withdrawn":
+			origin.Withdrawn, err = dec.DecodeBool()
+		default:
+			err = skipValue(dec)
+		}
+		if err != nil {
+			return fmt.Errorf("origin.%s: %w", name, err)
+		}
+	}
+	if count >= 0 {
+		fields.origin = &origin
 	}
 	return nil
 }

@@ -122,8 +122,23 @@ type EngineAdapter interface {
 	ShardingKey(msg *RawMessage) string
 }
 
+// EventOrigin names the cache that a change happened in, when that cache is not
+// the publishing engine's own, for example the CPU cache of an LMCache server.
+// Every engine attached to it relays its changes; OriginLog puts them in order.
+type EventOrigin struct {
+	Location string
+	// Incarnation grows with every restart of the cache, which comes back empty.
+	Incarnation int
+	// Seq is the position of the change in the cache's log. A withdrawal has none.
+	Seq *int
+	// Withdrawn marks a removal that is not an eviction: the engine takes back
+	// what it reported because it lost track of the cache.
+	Withdrawn bool
+}
+
 // BlockStoredEvent represents blocks being added to the cache.
 type BlockStoredEvent struct {
+	Origin *EventOrigin
 	// SessionID identifies the request context that reported these blocks, which may be shared.
 	SessionID   *string
 	Locality    string
@@ -169,6 +184,7 @@ func (e *BlockStoredEvent) Type() EventType {
 
 // BlockRemovedEvent represents blocks being evicted from the cache.
 type BlockRemovedEvent struct {
+	Origin      *EventOrigin
 	Locality    string
 	Ownership   string
 	BlockHashes []uint64
