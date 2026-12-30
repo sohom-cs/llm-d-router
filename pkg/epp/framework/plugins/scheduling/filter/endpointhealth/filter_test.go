@@ -680,6 +680,95 @@ func TestConsumes(t *testing.T) {
 	assert.Empty(t, f.Consumes().Required, "nothing is consumed with poll health disabled")
 }
 
+func TestProduces(t *testing.T) {
+	f, _ := newTestFilter(t, parameters{})
+	assert.Equal(t, map[fwkplugin.DataKey]any{
+		fwkdl.ResponseStatusDataKey("health"): &fwkdl.ResponseStatus{},
+	}, f.Produces())
+
+	f, _ = newTestFilter(t, parameters{ResponseFailureThreshold: intPtr(0)})
+	assert.Empty(t, f.Produces(), "nothing is produced with response health disabled")
+}
+
+// joinPool returns the named endpoints at their address, once f has seen them
+// join the pool.
+func joinPool(t *testing.T, f *EndpointHealthFilter, address string, names ...string) []fwksched.Endpoint {
+	t.Helper()
+	joined := make([]fwksched.Endpoint, 0, len(names))
+	for _, name := range names {
+		ep := fwkdl.NewEndpoint(&fwkdl.EndpointMetadata{ID: id(name), Address: address, Port: "8000"}, fwkdl.NewMetrics())
+		require.NoError(t, f.Extract(t.Context(), fwkdl.EndpointEvent{Type: fwkdl.EventAddOrUpdate, Endpoint: ep}))
+		joined = append(joined, fwksched.NewEndpoint(ep.GetMetadata(), ep.GetMetrics(), ep.GetAttributes()))
+	}
+	return joined
+}
+
+// publishedRun returns the number of failed responses in the run that the filter
+// published on the endpoint, and for how long it has been going on.
+func publishedRun(t *testing.T, ep fwksched.Endpoint, now time.Time) (int, time.Duration) {
+	t.Helper()
+	raw, ok := ep.Get(fwkdl.ResponseStatusDataKey("health"))
+	if !ok {
+		return 0, 0
+	}
+	status, ok := raw.(*fwkdl.ResponseStatus)
+	require.True(t, ok, "unexpected attribute type %T", raw)
+	return status.ConsecutiveFailures, now.Sub(status.FailingSince)
+}
+
+func TestResponseStatusFollowsTheRunThroughAnEjection(t *testing.T) {
+	f, clock := newTestFilter(t, parameters{ResponseFailureThreshold: intPtr(2)})
+	candidates := joinPool(t, f, "10.0.0.1", "a")
+	answer := func(status string) {
+		f.ResponseHeader(t.Context(), nil,
+			&fwkrh.Response{Headers: map[string]string{reqcommon.PseudoHeaderStatus: status}}, candidates[0].GetMetadata())
+	}
+
+	steps := []struct {
+		name         string
+		status       string
+		wantFailures int
+		wantSince    time.Duration
+	}{
+		{name: "working", status: "200"},
+		{name: "first_failure", status: "502", wantFailures: 1},
+		{name: "second_failure_ejects", status: "502", wantFailures: 2, wantSince: time.Second},
+		{name: "late_failure_during_the_ejection", status: "502", wantFailures: 3, wantSince: 2 * time.Second},
+		{name: "late_success_during_the_ejection", status: "200"},
+		{name: "next_run", status: "502", wantFailures: 1},
+	}
+	for _, step := range steps {
+		answer(step.status)
+		failures, since := publishedRun(t, candidates[0], clock.now())
+		assert.Equal(t, step.wantFailures, failures, step.name)
+		assert.Equal(t, step.wantSince, since, step.name)
+		clock.advance(time.Second)
+	}
+
+	recreated := joinPool(t, f, "10.0.0.2", "a")
+	failures, _ := publishedRun(t, recreated[0], clock.now())
+	assert.Zero(t, failures, "the run belongs to the address that failed")
+}
+
+func TestResponseStatusCoversEndpointsTheCapKeeps(t *testing.T) {
+	f, clock := newTestFilter(t, parameters{})
+	candidates := joinPool(t, f, "10.0.0.1", "a", "b", "c", "d")
+	f.Filter(t.Context(), nil, candidates)
+	for _, name := range []string{"a", "b", "c"} {
+		for range 5 {
+			failFrom(f, name, "10.0.0.1", "")
+		}
+	}
+
+	require.Equal(t, []string{"b", "c", "d"}, names(f.Filter(t.Context(), nil, candidates)),
+		"the default cap ejects one of the three failing endpoints")
+	got := map[string]int{}
+	for _, ep := range candidates {
+		got[ep.GetMetadata().ID.Name], _ = publishedRun(t, ep, clock.now())
+	}
+	assert.Equal(t, map[string]int{"a": 5, "b": 5, "c": 5, "d": 0}, got)
+}
+
 func TestPollHealth(t *testing.T) {
 	tests := []struct {
 		name   string

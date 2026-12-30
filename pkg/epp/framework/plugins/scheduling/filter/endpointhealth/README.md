@@ -65,6 +65,12 @@ Stall health records a request in the PreRequest extension point, on the endpoin
 
 Stall health cannot see a stall of a server that writes body bytes before its engine produces output. A vLLM `/v1/responses` stream writes its `response.created` and `response.in_progress` events before the first token, and a server that sends keepalive comments on an idle stream writes body bytes while its engine is stalled. Each EPP replica decides from the requests it routed. Poll health covers these cases, and non-streaming disaggregated requests, when `pollSource` names a health data source whose route fails while the engine is hung, such as [vLLM's `/health_generate`](../../../datalayer/source/health/README.md#hung-vllm-engines).
 
+## Output
+
+When response health is enabled, the plugin publishes the run of failed responses of each endpoint under `ResponseStatusDataKey(<plugin name>)` (`ResponseStatus`), in the form that `PollStatus` has for polls: the number of consecutive failures and the arrival time of the first one. A response counts as a failure by the same rules as for an ejection. An endpoint whose last counted response was no failure carries no `ResponseStatus`.
+
+The run is what the endpoint returned, not what the plugin decided. It covers the endpoints that `maxEjectionPercent` keeps in rotation, it goes on while an endpoint is ejected, and only a working response ends it. A reader applies its own threshold, and has to keep some endpoints when every one of them is failing, as the plugin does: without requests, no response can end a run.
+
 ## Configuration
 
 | Parameter                  | Required | Description |

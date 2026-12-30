@@ -48,6 +48,9 @@ type endpointState struct {
 	address endpointAddress
 	// pollUnhealthy is the poll health decision of the latest evaluation.
 	pollUnhealthy bool
+	// responses is the run of failed responses that other plugins read. Unlike
+	// responseFailures, an ejection neither resets nor freezes it.
+	responses fwkdl.ResponseStatus
 	// responseFailures counts consecutive failed responses since the last
 	// successful response or ejection.
 	responseFailures int
@@ -456,7 +459,8 @@ func (t *tracker) observeResponse(logger logr.Logger, id fwkdl.ID, address endpo
 		// reset. A stall ejection's backoff stays; see below.
 		t.mu.RLock()
 		st, ok := t.endpoints[id]
-		unchanged := ok && st.address == address && !st.ejected() && st.responseFailures == 0 &&
+		unchanged := ok && st.address == address && st.responses.ConsecutiveFailures == 0 &&
+			!st.ejected() && st.responseFailures == 0 &&
 			(st.ejectionReason == "" || st.ejectionReason == reasonStall)
 		t.mu.RUnlock()
 		if unchanged {
@@ -472,6 +476,14 @@ func (t *tracker) observeResponse(logger logr.Logger, id fwkdl.ID, address endpo
 		return
 	}
 	st := t.state(id, address)
+	switch {
+	case !failed:
+		st.responses = fwkdl.ResponseStatus{}
+	case st.responses.ConsecutiveFailures == 0:
+		st.responses = fwkdl.ResponseStatus{ConsecutiveFailures: 1, FailingSince: now}
+	default:
+		st.responses.ConsecutiveFailures++
+	}
 	// Responses to requests scheduled before the ejection neither extend it
 	// nor change the failure count and backoff of the next one.
 	if st.ejected() {
@@ -505,6 +517,20 @@ func (t *tracker) observeResponse(logger logr.Logger, id fwkdl.ID, address endpo
 		"endpoint", id, "consecutiveFailures", st.responseFailures, "ejectionDuration", duration)
 	st.responseFailures = 0
 	t.updateExcluded(wasExcluded, st.excluded())
+}
+
+// responseStatus returns the endpoint's run of failed responses as a
+// *ResponseStatus, or nil when its last counted response was no failure.
+func (t *tracker) responseStatus(id fwkdl.ID, address endpointAddress) fwkdl.Cloneable {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+
+	st, ok := t.endpoints[id]
+	if !ok || st.address != address || st.responses.ConsecutiveFailures == 0 {
+		return nil
+	}
+	status := st.responses
+	return &status
 }
 
 // ejectionCapReached reports whether maxEjectionPercent of the tracked

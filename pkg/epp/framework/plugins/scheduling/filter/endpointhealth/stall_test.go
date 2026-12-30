@@ -1408,3 +1408,22 @@ func BenchmarkHealthyRequestsParallel(b *testing.B) {
 		})
 	}
 }
+
+func TestResponseStatusEndsWithAWorkingResponseAfterAStallEjection(t *testing.T) {
+	f, clock := newStallFilter(t, parameters{})
+	candidates := append(joinPool(t, f, podA.Address, "a"), joinPool(t, f, podB.Address, "b")...)
+	failResponses(t, f, podA)
+	clock.advance(defaultEjectionDuration)
+	require.Equal(t, []string{"a", "b"}, kept(t, f, candidates...))
+	stall(t, f, clock, podA, "r")
+	require.Equal(t, []string{"b"}, kept(t, f, candidates...))
+	clock.advance(2 * defaultEjectionDuration)
+	require.Equal(t, []string{"a", "b"}, kept(t, f, candidates...))
+	failures, _ := publishedRun(t, candidates[0], clock.now())
+	require.Equal(t, defaultResponseFailureThreshold, failures, "neither ejection ends the run")
+
+	header(t, f, "", podA, httpHeaders("200"))
+
+	failures, _ = publishedRun(t, candidates[0], clock.now())
+	assert.Zero(t, failures)
+}
