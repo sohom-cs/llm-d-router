@@ -127,7 +127,7 @@ Linked mode deploys the router (`cmd/router`): the Coordinator pipeline and one 
 | Mode | Pipeline steps | KV connector | Requirements |
 | --- | --- | --- | --- |
 | `passthrough` (default) | none | none | none |
-| `tokenize-once` | `render`, `decode` with `forward_prompt_token_ids: true` | `kv-none` | `router.linked.renderAddress` |
+| `tokenize-once` | `render`, `decode` with `forward_prompt_token_ids: true` | `kv-none` | `router.linked.renderAddress`, or a [vLLM frontend](#vllm-frontend-in-the-router-pod) |
 | `disaggregated` | `prefill`, `decode`, after `render` with `router.linked.renderAddress` | `kv-nixl` | `router.epp.flags.allow-experimental-plugins=true` with the built-in EPP config |
 
 ```bash
@@ -170,6 +170,7 @@ In the disaggregated mode, the built-in EPP config has one scheduling profile fo
 | `server.http_allowed_paths` | `requestHandler.httpAllowedPaths` of the EPP config (`router.clientHTTPAdditionalPaths`) |
 | `server.grpc_allowed_methods` | `requestHandler.grpcAllowedMethods` of the EPP config (`router.epp.grpcAllowedMethods`) |
 | `server.body_fields_sanitization_policy` | `requestHandler.bodyFieldsSanitizationPolicy` of the EPP config (`router.epp.bodyFieldsSanitizationPolicy`) |
+| `server.loopback` | `router.linked.frontend` |
 | `tracing` | `router.tracing.enabled` |
 | `epp.config_file` | `router.epp.pluginsConfigFile` |
 | `epp.watch_config_file` | `router.epp.watchConfigFile` |
@@ -178,7 +179,7 @@ In the disaggregated mode, the built-in EPP config has one scheduling profile fo
 | `epp.endpoint_selector` | `router.modelServers.matchLabels` |
 | `epp.endpoint_target_ports` | `router.modelServers.targetPorts` |
 
-The chart also rejects `gateway`, `server.loopback`, `epp.config_text` and `epp.pool_name`.
+The chart also rejects `gateway`, `epp.config_text` and `epp.pool_name`.
 
 The EPP config of the engine comes from the same values as in the other charts: `router.epp.pluginsConfigFile`, `pluginsConfig`, `pluginsCustomConfig`, `sharedPlugins`, `parsers`, `metricsDataSource`, `watchConfigFile` and `crossReplica`. The front end of the router and the engine each check the path, the gRPC method and the body fields of a request. The chart copies the three `requestHandler` settings of the EPP config to the front end, so a custom path, a gRPC method or a sanitization policy needs one setting.
 
@@ -195,6 +196,44 @@ The replicas of the router (`router.linked.replicas`) are all active. With more 
 *   With `router.epp.watchConfigFile=true`, the chart pins the startup revision of the EPP config: it writes the revision in the first line of the config file and sets `EPP_STARTUP_CONFIG_REVISION` on the router pods.
 
 On Kubernetes >= 1.30, the router container has a preStop sleep of 15 seconds, so the Service drops a terminating pod before it stops taking requests. `router.linked.lifecycle` replaces the hook, and `{}` renders none. `router.linked.terminationGracePeriodSeconds` (default `70`) must exceed the preStop sleep plus `server.drain_timeout` and `server.shutdown_timeout` of the config.
+
+#### vLLM frontend in the router pod
+
+`router.linked.frontend` runs the vLLM Rust frontend as a native sidecar of the router (Kubernetes 1.29+). It has the keys of [`router.coordinator.frontend`](#coordinator-for-disaggregated-serving-routercoordinator) without `engine`: `cmd/router` supports the vLLM frontend only. The frontend tokenizes the prompts of the text requests, so the `tokenize-once` pipeline is the `decode` step alone and needs no `router.linked.renderAddress`. See [Pod-local vLLM frontend](../../docs/coordinator_architecture.md#pod-local-vllm-frontend) for the vLLM versions, and [Limitations](../../docs/linked-router.md#limitations) for the requests that the router cannot serve with it.
+
+```yaml
+router:
+  modelServers:
+    matchLabels:
+      app: my-vllm-service
+    protocol: grpc
+    targetPorts:
+      - number: 50051 # --grpc-port of the model servers
+  epp:
+    metricsDataSource:
+      port: 8000 # --port of the model servers
+  linked:
+    mode: tokenize-once
+    config:
+      pipeline:
+        worker_protocol: grpc
+    frontend:
+      enabled: true
+      image:
+        registry: my-registry.io
+        repository: vllm
+        tag: my-tag
+      command: ["vllm-rs"]
+      args:
+        - serve
+        - Qwen/Qwen3-0.6B
+        - --max-model-len=512 # the context limit of the model servers
+        - --host=127.0.0.1
+        - --port=8000
+        - --remote-generation-url=http://127.0.0.1:8001
+```
+
+The mode must be `tokenize-once` or `disaggregated`, and `pipeline.worker_protocol` must be `grpc`. The EPP config must allow `vllm.Inference/Generate` and `GenerateStream`, as the built-in `default-plugins.yaml` does with `router.modelServers.protocol=grpc`. The chart sets `server.loopback` from `frontend.port` (default `8000`), `callbackPort` (`8001`) and `maxInflight` (`0`, no limit). Set the two ports in `frontend.args` too. With a frontend, the chart checks `router.linked.terminationGracePeriodSeconds`, and it takes the two timeouts only as a whole number of seconds, minutes or hours: `0s`, `30s`, `2m`.
 
 ---
 

@@ -58,8 +58,8 @@ The pipeline steps: router.linked.config.pipeline.steps, or the steps of the mod
   {{- end -}}
   {{- range $type := ternary (list "prefill" "decode") (list "decode") (eq $mode "disaggregated") -}}
     {{- $step := dict "type" $type -}}
-    {{- if eq $mode "tokenize-once" -}}
-      {{- /* Without the token IDs, the worker tokenizes the prompt a second time. The disaggregated mode leaves the parameter to the user: the prefill step rejects it with worker_format=tokens. */ -}}
+    {{- if and (eq $mode "tokenize-once") $linked.renderAddress -}}
+      {{- /* Without the token IDs, the worker tokenizes the prompt a second time. The parameter needs the render step: with router.linked.frontend, the requests of the frontend carry the token IDs. The disaggregated mode leaves the parameter to the user: the prefill step rejects it with worker_format=tokens. */ -}}
       {{- $_ := set $step "params" (dict "forward_prompt_token_ids" true) -}}
     {{- end -}}
     {{- $steps = append $steps $step -}}
@@ -92,6 +92,7 @@ The cmd/router config: router.linked.config with the pipeline of the mode and th
 {{- $_ = set $server "secure_serving" (eq (include "llm-d-router-linked.secureServing" .) "true") -}}
 {{- /* The same test as the RBAC of the metrics authentication in the library chart. */ -}}
 {{- $_ = set $server "metrics_endpoint_auth" (not (not .Values.router.monitoring.prometheus.auth.enabled)) -}}
+{{- include "llm-d-router.frontend.setLoopback" (dict "root" . "block" "linked" "server" $server) -}}
 {{- /* The front end checks the path, the gRPC method and the body fields of a request before the engine does. */ -}}
 {{- $eppFiles := include "llm-d-epp.plugins-config-data" (dict "root" .) | fromYaml -}}
 {{- $handler := (index $eppFiles .Values.router.epp.pluginsConfigFile | default "{}" | fromYaml).requestHandler | default dict -}}
@@ -141,7 +142,7 @@ config keys that the chart or cmd/router owns.
 {{- include "llm-d-router.validations.epp.requestHandler" . -}}
 {{- $epp := $router.epp | default dict -}}
 {{- $noPool := "cmd/router selects the model server pods by router.modelServers.matchLabels" -}}
-{{- $noSidecar := "the router pod has no sidecar" -}}
+{{- $noSidecar := "the router pod has no such sidecar" -}}
 {{- /* Each entry is a values path with its test and the reason in the message. */ -}}
 {{- $unsupported := dict
   "router.inferencePool.create" (list (ne $router.inferencePool.create false) $noPool)
@@ -192,7 +193,7 @@ config keys that the chart or cmd/router owns.
 {{- $owned := dict
   "gateway" "cmd/router sends each call to the pod that the engine selects"
   "tracing" "use router.tracing.enabled"
-  "server.loopback" "the chart deploys no pod-local frontend"
+  "server.loopback" "use router.linked.frontend"
   "server.listen_addr" "use router.linked.port"
   "server.secure_serving" "use router.linked.secureServing"
   "server.metrics_port" "use router.metricsPort"
@@ -238,14 +239,28 @@ config keys that the chart or cmd/router owns.
 {{- end -}}
 {{- $steps := include "llm-d-router-linked.steps" . | fromYamlArray -}}
 {{- $stepsSet := hasKey (index $cfg "pipeline" | default dict) "steps" -}}
+{{- $frontendEnabled := eq (include "llm-d-router.frontend.enabled" (dict "root" . "block" "linked")) "true" -}}
 {{- if eq $mode "passthrough" -}}
   {{- if or $steps $linked.renderAddress -}}
     {{- fail ".Values.router.linked.mode=passthrough runs no pipeline step: remove router.linked.config.pipeline.steps and router.linked.renderAddress, or set another mode" -}}
   {{- end -}}
 {{- else if and $stepsSet $linked.renderAddress -}}
   {{- fail ".Values.router.linked.renderAddress has no effect with router.linked.config.pipeline.steps: set params.address on the render step" -}}
-{{- else if and (eq $mode "tokenize-once") (not $stepsSet) (not $linked.renderAddress) -}}
-  {{- fail ".Values.router.linked.renderAddress is required when .Values.router.linked.mode=tokenize-once: the render step calls it" -}}
+{{- else if and (eq $mode "tokenize-once") (not $stepsSet) (not $linked.renderAddress) (not $frontendEnabled) -}}
+  {{- fail ".Values.router.linked.renderAddress is required when .Values.router.linked.mode=tokenize-once: the render step calls it, unless router.linked.frontend tokenizes the prompts" -}}
+{{- end -}}
+{{- if $frontendEnabled -}}
+  {{- if not $steps -}}
+    {{- fail ".Values.router.linked.frontend.enabled requires a pipeline step, which takes the token requests of the frontend: set .Values.router.linked.mode to tokenize-once or disaggregated" -}}
+  {{- end -}}
+  {{- $ports := dict "router.linked.port" $port "router.metricsPort" $metricsPort "router.epp.crossReplica.p2p.port" $p2pPort -}}
+  {{- include "llm-d-router.validations.frontend" (dict "root" . "block" "linked" "engines" (list "vllm") "ports" $ports) -}}
+  {{- $enginePaths := include "llm-d-router.clientHTTPPaths" . | fromYamlArray -}}
+  {{- range $method := list "/vllm.Inference/Generate" "/vllm.Inference/GenerateStream" -}}
+    {{- if not (has $method $enginePaths) -}}
+      {{- fail (printf ".Values.router.linked.frontend.enabled: the EPP config does not allow %s, which the frontend calls. Set router.modelServers.protocol=grpc with the built-in default-plugins.yaml, or add vllminference-parser to the parsers" $method) -}}
+    {{- end -}}
+  {{- end -}}
 {{- end -}}
 {{- range $step := $steps -}}
   {{- if eq (toString $step.type) "render" -}}

@@ -70,10 +70,12 @@ helm install my-router ./config/charts/llm-d-router-linked --dependency-update \
   --set router.linked.renderAddress=http://my-model-server:8000
 ```
 
+With `router.linked.frontend`, the chart runs a [vLLM frontend](coordinator_architecture.md#pod-local-vllm-frontend) in the router pod and sets `server.loopback`. The `tokenize-once` mode then needs no `renderAddress`.
+
 See [Linked Mode](../config/charts/README.md#3-linked-mode-llm-d-router-linked) in the chart documentation for the values.
 
 ## Limitations
 
 - One engine schedules every role.
 - No leader election. A deployment that needs a leader-elected EPP needs `cmd/epp`.
-- The `llm-d-router-linked` chart deploys no pod-local frontend and rejects `server.loopback`.
+- One target port for every call to a pod. With a vLLM frontend it is the gRPC port, and the requests that bypass the frontend and need HTTP fail, such as requests with media and `/v1/completions` requests with a token array.

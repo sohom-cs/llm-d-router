@@ -3694,6 +3694,10 @@ ${HELM} dependency ${DEP_CMD} "${SCRIPT_ROOT}/config/charts/${linked_chart}" || 
 linked_args=(--set router.modelServers.matchLabels.app=llm-instance-gateway)
 linked_disaggregated_args=("${linked_args[@]}" --set router.linked.mode=disaggregated --set router.epp.flags.allow-experimental-plugins=true)
 linked_p2p_args=("${linked_args[@]}" --set router.linked.replicas=3 --set router.epp.crossReplica.enabled=true --set router.epp.crossReplica.type=p2p)
+linked_frontend_flags=(--kube-version 1.29.0 --set router.linked.frontend.enabled=true --set router.linked.frontend.image.registry=ghcr.io/llm-d
+  --set router.linked.frontend.image.repository=frontend --set router.linked.frontend.image.tag=dev
+  --set router.linked.config.pipeline.worker_protocol=grpc --set router.modelServers.protocol=grpc)
+linked_frontend_args=("${linked_args[@]}" "${linked_frontend_flags[@]}" --set router.linked.mode=tokenize-once)
 linked_router='select(.kind == "Deployment") | .spec.template.spec.containers[] | select(.name == "router")'
 
 linked_render_dir="${TEMP_DIR}/${linked_chart}"
@@ -3741,6 +3745,7 @@ linked_passthrough_checksum="$(linked_checksum)"
 expect_linked "router container" "$("${YQ}" -N "${linked_router} | .image + \" \" + (.args | join(\" \")) + \" \" + .readinessProbe.httpGet.scheme + .readinessProbe.httpGet.path" "${linked_output}")" "ghcr.io/llm-d/llm-d-router:main --config /etc/router/router.yaml HTTPS/readyz"
 expect_linked "default preStop" "$("${YQ}" -N "${linked_router} | .lifecycle.preStop.sleep.seconds" "${linked_output}")" "15"
 expect_linked "env without watch and p2p" "$("${YQ}" -N "${linked_router} | .env | map(.name) | join(\",\")" "${linked_output}")" "NAMESPACE,POD_NAME,GOMEMLIMIT"
+expect_linked "no sidecar without a frontend" "$("${YQ}" -N 'select(.kind == "Deployment") | .spec.template.spec | has("initContainers")' "${linked_output}")" "false"
 expect_linked "Service selects the router pods" "$("${YQ}" -N 'select(.kind == "Service") | (.spec.selector | to_entries | map(.key + "=" + .value) | join(",")) + " " + (.spec.ports | map(.name + ":" + (.port | tostring)) | join(","))' "${linked_output}")" "llm-d-router-linked=release-name-router https:8080,http-metrics:9090"
 
 render_linked plaintext "${linked_args[@]}" --set router.linked.secureServing=false --set router.linked.port=8443 --set router.metricsPort=9091 --set router.monitoring.prometheus.auth.enabled=false --set router.tracing.enabled=true --set-json 'router.linked.lifecycle={}' --kube-version 1.30.0
@@ -3772,6 +3777,23 @@ expect_linked "disaggregated pipeline with render" "$(linked_router_config '.pip
 # The prefill step rejects forward_prompt_token_ids with the tokens-in format.
 render_linked disaggregated-tokens "${linked_disaggregated_args[@]}" --set router.linked.renderAddress=http://render:8000 --set router.linked.config.pipeline.worker_format=tokens
 expect_linked "disaggregated pipeline with the tokens-in format" "$(linked_router_config '.pipeline.worker_format + " " + (.pipeline.steps | map(.type + ":" + ((.params.forward_prompt_token_ids // false) | tostring)) | join(","))')" "tokens render:false,prefill:false,decode:false"
+
+# Prints the pipeline steps and server.loopback of the router config.
+linked_frontend_config() {
+  linked_router_config '(.pipeline.steps | @json) + " " + (.server.loopback | to_entries | map(.value | tostring) | join(","))'
+}
+render_linked frontend "${linked_frontend_args[@]}"
+expect_linked "frontend config" "$(linked_frontend_config)" '[{"type":"decode"}] 127.0.0.1:8001,vllm,127.0.0.1:8000,0'
+expect_linked "frontend sidecar" "$("${YQ}" -N -o=json -I=0 'select(.kind == "Deployment") | .spec.template.spec.initContainers' "${linked_output}")" '[{"name":"frontend","image":"ghcr.io/llm-d/frontend:dev","imagePullPolicy":"IfNotPresent","restartPolicy":"Always"}]'
+
+render_linked frontend-render "${linked_frontend_args[@]}" --set router.linked.renderAddress=http://render:8000
+expect_linked "frontend config with a render step" "$(linked_frontend_config)" '[{"params":{"address":"http://render:8000"},"type":"render"},{"params":{"forward_prompt_token_ids":true},"type":"decode"}] 127.0.0.1:8001,vllm,127.0.0.1:8000,0'
+
+render_linked frontend-disaggregated "${linked_disaggregated_args[@]}" "${linked_frontend_flags[@]}" --set router.linked.frontend.port=8100 --set router.linked.frontend.callbackPort=8101 --set router.linked.frontend.maxInflight=16 \
+  --set 'router.linked.frontend.args[0]=serve' --set 'router.linked.frontend.startupProbe.exec.command[0]=/probe' --set 'router.linked.volumes[0].name=certs' --set 'router.linked.frontend.volumes[0].name=models' \
+  --set 'router.linked.frontend.initContainers[0].name=download' --set 'router.linked.frontend.initContainers[0].image=download:dev'
+expect_linked "frontend config in the disaggregated mode" "$(linked_frontend_config)" '[{"type":"prefill"},{"type":"decode"}] 127.0.0.1:8101,vllm,127.0.0.1:8100,16'
+expect_linked "frontend values" "$("${YQ}" -N 'select(.kind == "Deployment") | .spec.template.spec | (.initContainers | map(.name) | join(",")) + " " + .initContainers[1].args[0] + " " + .initContainers[1].startupProbe.exec.command[0] + " " + (.volumes | map(.name) | join(","))' "${linked_output}")" "download,frontend serve /probe config,plugins-config-volume,certs,models"
 
 render_linked request-handler "${linked_args[@]}" --set 'router.clientHTTPAdditionalPaths[0]=/v1/custom' --set 'router.epp.grpcAllowedMethods[0]=/vllm.Control/GetModelInfo' --set router.epp.bodyFieldsSanitizationPolicy=reject \
   --set 'router.linked.volumes[0].name=certs' --set 'router.linked.volumes[0].secret.secretName=router-certs' --set 'router.linked.volumeMounts[0].name=certs' --set 'router.linked.volumeMounts[0].mountPath=/certs' --set router.modelServers.matchLabels.tier=1
@@ -3877,6 +3899,23 @@ expect_reject "${linked_chart}" ".Values.router.linked.port must be an integer f
 expect_reject "${linked_chart}" ".Values.router.linked.port 9090 collides" "${linked_args[@]}" --set router.linked.port=9090
 expect_reject "${linked_chart}" ".Values.router.linked.port 9005 collides" "${linked_p2p_args[@]}" --set router.linked.port=9005
 expect_reject "${linked_chart}" ".Values.router.linked.renderAddress is required when .Values.router.linked.mode=tokenize-once" "${linked_args[@]}" --set router.linked.mode=tokenize-once
+expect_reject "${linked_chart}" ".Values.router.linked.frontend.enabled must be a boolean" "${linked_frontend_args[@]}" --set-string router.linked.frontend.enabled=true
+expect_reject "${linked_chart}" ".Values.router.linked.frontend.enabled requires a pipeline step" "${linked_args[@]}" "${linked_frontend_flags[@]}"
+expect_reject "${linked_chart}" ".Values.router.linked.frontend.enabled requires a pipeline step" "${linked_frontend_args[@]}" --set-json 'router.linked.config.pipeline.steps=[]'
+expect_reject "${linked_chart}" ".Values.router.linked.frontend.enabled requires Kubernetes 1.29+ for native sidecars, got v1.28.0" "${linked_frontend_args[@]}" --kube-version 1.28.0
+expect_reject "${linked_chart}" ".Values.router.linked.frontend.image.registry, repository and tag (or digest) are required" "${linked_frontend_args[@]}" --set router.linked.frontend.image.tag=
+expect_reject "${linked_chart}" ".Values.router.linked.frontend.engine must be one of [vllm], got \"sglang\"" "${linked_frontend_args[@]}" --set router.linked.frontend.engine=sglang
+expect_reject "${linked_chart}" ".Values.router.linked.frontend.engine \"vllm\" requires router.linked.config.pipeline.worker_protocol=\"grpc\", got \"http\"" "${linked_frontend_args[@]}" --set router.linked.config.pipeline.worker_protocol=http
+expect_reject "${linked_chart}" ".Values.router.linked.frontend.enabled: the EPP config does not allow /vllm.Inference/Generate" "${linked_frontend_args[@]}" --set router.modelServers.protocol=http
+expect_reject "${linked_chart}" ".Values.router.linked.frontend.maxInflight must be a non-negative integer, got \"-1\"" "${linked_frontend_args[@]}" --set router.linked.frontend.maxInflight=-1
+expect_reject "${linked_chart}" ".Values.router.linked.frontend.port must be an integer, got \"http\"" "${linked_frontend_args[@]}" --set router.linked.frontend.port=http
+expect_reject "${linked_chart}" ".Values.router.linked.frontend.port and callbackPort must differ" "${linked_frontend_args[@]}" --set router.linked.frontend.port=8001
+expect_reject "${linked_chart}" ".Values.router.linked.frontend.port and .Values.router.linked.port must differ" "${linked_frontend_args[@]}" --set router.linked.frontend.port=8080
+expect_reject "${linked_chart}" ".Values.router.linked.frontend.callbackPort and .Values.router.metricsPort must differ" "${linked_frontend_args[@]}" --set router.linked.frontend.callbackPort=9090
+expect_reject "${linked_chart}" ".Values.router.linked.frontend.callbackPort and .Values.router.epp.crossReplica.p2p.port must differ" "${linked_p2p_args[@]}" "${linked_frontend_args[@]}" --set router.linked.frontend.callbackPort=9005
+expect_reject "${linked_chart}" ".Values.router.linked.config.server.drain_timeout must be a whole number of seconds" "${linked_frontend_args[@]}" --set router.linked.config.server.drain_timeout=1m30s
+expect_reject "${linked_chart}" ".Values.router.linked.terminationGracePeriodSeconds (70) must exceed the preStop sleep plus server.drain_timeout plus server.shutdown_timeout (85s)" "${linked_frontend_args[@]}" --set router.linked.config.server.drain_timeout=1m
+expect_reject "${linked_chart}" ".Values.router.linked.env must not set COORDINATOR_SERVER_LOOPBACK_ENGINE: use router.linked.frontend" "${linked_frontend_args[@]}" --set 'router.linked.env[0].name=COORDINATOR_SERVER_LOOPBACK_ENGINE' --set 'router.linked.env[0].value=vllm'
 expect_reject "${linked_chart}" ".Values.router.linked.config.pipeline.steps has a render step without params.address" "${linked_args[@]}" --set router.linked.mode=tokenize-once --set 'router.linked.config.pipeline.steps[0].type=render' --set 'router.linked.config.pipeline.steps[1].type=decode'
 expect_reject "${linked_chart}" ".Values.router.linked.mode=passthrough runs no pipeline step" "${linked_args[@]}" --set router.linked.renderAddress=http://render:8000
 expect_reject "${linked_chart}" ".Values.router.linked.mode=passthrough runs no pipeline step" "${linked_args[@]}" --set 'router.linked.config.pipeline.steps[0].type=decode'
@@ -3914,8 +3953,8 @@ router.callerAuth.secretName router.callerAuth.secretName=caller the pipeline ca
 router.proxy.enabled router.proxy.enabled=true cmd/router sends each call to the pod
 router.coordinator.enabled router.coordinator.enabled=true cmd/router runs the Coordinator pipeline
 router.coordinator.eppTopology router.coordinator.eppTopology=perRole one engine schedules every role
-router.latencyPredictor.enabled router.latencyPredictor.enabled=true the router pod has no sidecar
-router.tokenizer.enabled router.tokenizer.enabled=true the router pod has no sidecar
+router.latencyPredictor.enabled router.latencyPredictor.enabled=true the router pod has no such sidecar
+router.tokenizer.enabled router.tokenizer.enabled=true the router pod has no such sidecar
 router.epp.haMode router.epp.haMode=all-active the replicas of the router are all active
 router.epp.autoscaling.enabled router.epp.autoscaling.enabled=true use router.linked.replicas
 router.epp.podDisruptionBudget.enabled router.epp.podDisruptionBudget.enabled=true the chart renders no PodDisruptionBudget

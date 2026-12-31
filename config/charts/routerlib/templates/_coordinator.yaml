@@ -1,13 +1,13 @@
 {{/*
-The engine frontend as a native sidecar, after the init containers it needs.
+The engine frontend as a native sidecar, after the init containers it needs. Parameters: root, block.
 */}}
-{{- define "llm-d-router.coordinator.frontend.initContainers" -}}
-{{- $frontend := .Values.router.coordinator.frontend -}}
+{{- define "llm-d-router.frontend.initContainers" -}}
+{{- $frontend := (index .root.Values.router .block).frontend -}}
 {{- with $frontend.initContainers }}
 {{- toYaml . }}
 {{ end -}}
 - name: frontend
-  image: {{ include "llm-d-router.image" (dict "image" $frontend.image "path" "router.coordinator.frontend.image") }}
+  image: {{ include "llm-d-router.image" (dict "image" $frontend.image "path" (printf "router.%s.frontend.image" .block)) }}
   imagePullPolicy: {{ $frontend.image.pullPolicy | default "IfNotPresent" }}
   restartPolicy: Always
   {{- with $frontend.command }}
@@ -57,7 +57,7 @@ PodDisruptionBudget.
 {{- $port := include "llm-d-router.coordinator.port" . | int -}}
 {{- $metricsPort := include "llm-d-router.coordinator.metricsPort" . | int -}}
 {{- $scheme := ternary "HTTPS" "HTTP" (eq (include "llm-d-router.coordinator.secureServing" .) "true") -}}
-{{- $frontendEnabled := eq (include "llm-d-router.coordinator.frontend.enabled" .) "true" -}}
+{{- $frontendEnabled := eq (include "llm-d-router.frontend.enabled" (dict "root" . "block" "coordinator")) "true" -}}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -123,7 +123,7 @@ spec:
       terminationGracePeriodSeconds: {{ dig "terminationGracePeriodSeconds" 70 $coord }}
       {{- if $frontendEnabled }}
       initContainers:
-        {{- include "llm-d-router.coordinator.frontend.initContainers" . | nindent 8 }}
+        {{- include "llm-d-router.frontend.initContainers" (dict "root" . "block" "coordinator") | nindent 8 }}
       {{- end }}
       containers:
         - name: coordinator

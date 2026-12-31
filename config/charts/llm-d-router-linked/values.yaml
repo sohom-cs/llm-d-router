@@ -36,7 +36,8 @@ router:
     #   passthrough    no pipeline step: the router selects a pod and forwards the request.
     #   tokenize-once  the render and decode steps with kv-none: the router tokenizes the
     #                  prompt and one pod serves the request from the token IDs (vLLM v0.27.0
-    #                  or later). Requires renderAddress.
+    #                  or later). Requires renderAddress, or frontend: the pipeline is then
+    #                  the decode step.
     #   disaggregated  the prefill and decode steps with kv-nixl, after a render step when
     #                  renderAddress is set. The built-in EPP config has one profile for each
     #                  enabled role of router.coordinator.roles, uses the Alpha
@@ -68,14 +69,50 @@ router:
     secureServing: true
 
     # The cmd/router config, rendered as YAML over the values of the mode. The keys are
-    # those of the Coordinator (config/coordinator/coordinator.yaml) without gateway and
-    # server.loopback, and the backend and epp blocks of cmd/router. The chart sets
-    # server.listen_addr, server.metrics_port, server.secure_serving,
-    # server.metrics_endpoint_auth, server.http_allowed_paths, server.grpc_allowed_methods,
-    # server.body_fields_sanitization_policy, tracing, epp.config_file,
+    # those of the Coordinator (config/coordinator/coordinator.yaml) without gateway, and
+    # the backend and epp blocks of cmd/router. The chart sets server.listen_addr,
+    # server.metrics_port, server.secure_serving, server.metrics_endpoint_auth,
+    # server.http_allowed_paths, server.grpc_allowed_methods,
+    # server.body_fields_sanitization_policy, server.loopback, tracing, epp.config_file,
     # epp.watch_config_file, epp.allow_experimental_plugins, epp.feature_gates,
     # epp.endpoint_selector and epp.endpoint_target_ports.
     config: {}
+
+    # vLLM Rust frontend. Runs as a native sidecar (init container with restartPolicy:
+    # Always, Kubernetes 1.29+), as router.coordinator.frontend does. It tokenizes the
+    # prompts of the text requests and sends the token requests back to the router on
+    # callbackPort. Requires mode tokenize-once or disaggregated,
+    # config.pipeline.worker_protocol: grpc, and router.modelServers.protocol: grpc with
+    # the gRPC port of the pods in router.modelServers.targetPorts. The chart sets
+    # server.loopback from port, callbackPort and maxInflight.
+    frontend:
+      enabled: false
+      # Ports on 127.0.0.1. The chart does not pass them to the frontend: set them in args.
+      port: 8000
+      callbackPort: 8001
+      # Text requests that the frontend handles at once. The router answers more with 503.
+      # A request counts until its generation ends. 0 sets no limit.
+      maxInflight: 0
+      # registry, repository and tag (or digest) are required.
+      image:
+        registry: ""
+        repository: ""
+        tag: ""
+        digest: ""
+        pullPolicy: IfNotPresent
+      command: []
+      args: []
+      # No probe by default: the kubelet cannot reach 127.0.0.1 in the pod with an httpGet,
+      # tcpSocket or grpc probe. The router starts only after startupProbe passes, so the
+      # probe must not depend on the router, as /health_generate does.
+      startupProbe: {}
+      livenessProbe: {}
+      securityContext: {}
+      resources: {}
+      env: []
+      volumeMounts: []
+      volumes: []
+      initContainers: []
 
     # With router.epp.crossReplica.enabled=true and type=p2p, the chart renders a NetworkPolicy for the
     # router pods. It allows the p2p port from the router pods only, because that port has

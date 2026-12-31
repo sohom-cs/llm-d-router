@@ -6,6 +6,7 @@
 {{- $metricsPort := include "llm-d-router.epp.metricsPort" . | int }}
 {{- $p2pPort := include "llm-d-router-linked.p2pPort" . }}
 {{- $scheme := ternary "HTTPS" "HTTP" (eq (include "llm-d-router-linked.secureServing" .) "true") }}
+{{- $frontendEnabled := eq (include "llm-d-router.frontend.enabled" (dict "root" . "block" "linked")) "true" }}
 {{- $watch := not (empty .Values.router.epp.watchConfigFile) }}
 {{- $startupRevision := "" }}
 {{- if $watch }}
@@ -72,6 +73,10 @@ spec:
       priorityClassName: {{ . | quote }}
       {{- end }}
       terminationGracePeriodSeconds: {{ $linked.terminationGracePeriodSeconds }}
+      {{- if $frontendEnabled }}
+      initContainers:
+        {{- include "llm-d-router.frontend.initContainers" (dict "root" . "block" "linked") | nindent 8 }}
+      {{- end }}
       containers:
         - name: router
           image: {{ include "llm-d-router.image" (dict "image" $linked.image "path" "router.linked.image") }}
@@ -151,6 +156,11 @@ spec:
             name: {{ $name }}
         {{- with $linked.volumes }}
         {{- toYaml . | nindent 8 }}
+        {{- end }}
+        {{- if $frontendEnabled }}
+        {{- with $linked.frontend.volumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
         {{- end }}
       {{- with $linked.nodeSelector }}
       nodeSelector:
