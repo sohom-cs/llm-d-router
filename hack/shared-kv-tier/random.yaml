@@ -1,0 +1,16 @@
+# Every turn goes to a random instance.
+apiVersion: llm-d.ai/v1
+kind: EndpointPickerConfig
+dataLayer:
+  discovery:
+    endpoints:
+      pluginRef: file-discovery
+plugins:
+- type: file-discovery
+  parameters:
+    path: endpoints.yaml
+- type: random-picker
+schedulingProfiles:
+- name: default
+  plugins:
+  - pluginRef: random-picker

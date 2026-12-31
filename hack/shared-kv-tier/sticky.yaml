@@ -1,0 +1,22 @@
+# A session stays on the instance of its first turn. The client sends x-session-id.
+apiVersion: llm-d.ai/v1
+kind: EndpointPickerConfig
+dataLayer:
+  discovery:
+    endpoints:
+      pluginRef: file-discovery
+plugins:
+- type: file-discovery
+  parameters:
+    path: endpoints.yaml
+- type: session-affinity-filter
+  parameters:
+    strategy: session_id
+    sessionIdConfig:
+      evictionTtlSeconds: 86400
+- type: random-picker
+schedulingProfiles:
+- name: default
+  plugins:
+  - pluginRef: session-affinity-filter
+  - pluginRef: random-picker

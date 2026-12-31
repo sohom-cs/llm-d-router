@@ -1,0 +1,43 @@
+# The default scoring of llm-d-router: the instance that served the longest prefix of the prompt, unless its queue or its
+# KV cache is fuller than those of the others.
+apiVersion: llm-d.ai/v1
+kind: EndpointPickerConfig
+dataLayer:
+  discovery:
+    endpoints:
+      pluginRef: file-discovery
+plugins:
+- type: file-discovery
+  parameters:
+    path: endpoints.yaml
+- name: queue-scorer
+  type: endpoint-attribute-scorer
+  parameters:
+    attributeKey: WaitingQueueSize
+    algorithm:
+      type: linear_lower_is_better
+      normalization:
+        adaptiveRange: {}
+- name: kv-cache-utilization-scorer
+  type: endpoint-attribute-scorer
+  parameters:
+    attributeKey: KVCacheUsagePercent
+    algorithm:
+      type: linear_lower_is_better
+      normalization:
+        fixedRange:
+          min: 0
+          max: 1
+- type: approx-prefix-cache-producer
+- type: prefix-cache-scorer
+- type: max-score-picker
+schedulingProfiles:
+- name: default
+  plugins:
+  - pluginRef: queue-scorer
+    weight: 2
+  - pluginRef: kv-cache-utilization-scorer
+    weight: 2
+  - pluginRef: prefix-cache-scorer
+    weight: 3
+  - pluginRef: max-score-picker

@@ -1,0 +1,13 @@
+# cmd/router as one process in front of the instances in endpoints.yaml, without Kubernetes.
+# COORDINATOR_EPP_CONFIG_FILE selects the arm: sticky.yaml, random.yaml or prefix.yaml.
+log_level: 3 # logs the picked instance of each request
+server:
+  listen_addr: ":8080"
+  secure_serving: false
+backend:
+  timeout: 0s
+pipeline:
+  steps: []
+epp:
+  config_file: prefix.yaml
+  allow_experimental_plugins: true # for the session-affinity-filter of sticky.yaml
